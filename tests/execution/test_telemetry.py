@@ -1,5 +1,7 @@
 import io
 import json
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from threading import Thread
 import unittest
 from unittest.mock import patch
 
@@ -84,7 +86,7 @@ class TelemetryBoundaryTest(unittest.TestCase):
         self.assertEqual(inference.parent.span_id, worker.context.span_id)
         self.assertEqual(worker.context.trace_id, code.context.trace_id)
 
-    def test_genai_messages_require_export_configuration_and_an_assignment_grant(self):
+    def test_genai_messages_require_export_configuration(self):
         @telemetry.trace_post
         def post(_url, _payload, stream=False):
             return {"id": "response-1", "model": "model-id",
@@ -92,13 +94,13 @@ class TelemetryBoundaryTest(unittest.TestCase):
                     "usage": {"prompt_tokens": 9, "completion_tokens": 4,
                               "prompt_tokens_details": {"cached_tokens": 3}}}
 
-        for configured, grant in ((False, None), (True, None), (False, object()), (True, object())):
-            with patch.object(telemetry, "_capture_content", configured), patch.object(telemetry, "current_capture", return_value=grant):
+        for configured in (False, True):
+            with patch.object(telemetry, "_capture_content", configured):
                 post("http://127.0.0.1/v1/chat/completions", {"messages": [{"role": "user", "content": "example question"}]})
             attrs = self.exporter.get_finished_spans()[-1].attributes
             self.assertEqual(attrs["gen_ai.usage.cache_read.input_tokens"], 3)
             self.assertEqual(tuple(attrs["gen_ai.response.finish_reasons"]), ("stop",))
-            if configured and grant:
+            if configured:
                 self.assertEqual(json.loads(attrs["gen_ai.input.messages"]),
                                  [{"role": "user", "parts": [{"type": "text", "content": "example question"}]}])
                 self.assertEqual(json.loads(attrs["gen_ai.output.messages"])[0]["finish_reason"], "stop")
@@ -133,6 +135,138 @@ class TelemetryBoundaryTest(unittest.TestCase):
             with telemetry.span("disabled") as current:
                 self.assertIsNone(current)
 
+    def test_capture_environment_precedence(self):
+        cases = (
+            ({"OTEL_CAPTURE_CONTENT": "SPAN_ONLY"}, True),
+            ({"OTEL_CAPTURE_CONTENT": "NO_CONTENT"}, False),
+            ({"OTEL_CAPTURE_CONTENT": "SPAN_ONLY",
+              "OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT": "NO_CONTENT"}, False),
+            ({"OTEL_CAPTURE_CONTENT": "NO_CONTENT",
+              "OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT": "SPAN_ONLY"}, True),
+        )
+        previous_capture = telemetry._capture_content
+        try:
+            for variables, expected in cases:
+                telemetry._provider, telemetry._initialized = None, False
+                with patch.dict("os.environ", {
+                    "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "http://127.0.0.1:4318/v1/traces",
+                    **variables,
+                }, clear=True):
+                    provider = telemetry._initialize()
+                    self.assertIsNotNone(provider)
+                    self.assertEqual(telemetry._capture_content, expected)
+                    if provider:
+                        provider.shutdown()
+        finally:
+            telemetry._capture_content = previous_capture
+
+    def test_simple_environment_enables_capture_and_false_disables_export(self):
+        previous_capture = telemetry._capture_content
+        try:
+            for enabled in ("true", "false"):
+                telemetry._provider, telemetry._initialized = None, False
+                with patch.dict("os.environ", {
+                    "TELEMETRY": enabled,
+                    "TELEMETRY_URL": "http://127.0.0.1:4318/v1/traces",
+                }, clear=True):
+                    provider = telemetry._initialize()
+                    self.assertEqual(provider is not None, enabled == "true")
+                    if provider:
+                        self.assertTrue(telemetry._capture_content)
+                        provider.shutdown()
+        finally:
+            telemetry._capture_content = previous_capture
+
+    def test_simple_environment_exports_experiment_header(self):
+        received = []
+
+        class Receiver(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                received.append(self.headers.get("x-mlflow-experiment-id"))
+                self.send_response(200)
+                self.end_headers()
+
+            def log_message(self, *_args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Receiver)
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        previous_capture = telemetry._capture_content
+        try:
+            for experiment in (None, "42"):
+                telemetry._provider, telemetry._initialized = None, False
+                variables = {
+                    "TELEMETRY": "true",
+                    "TELEMETRY_URL": f"http://127.0.0.1:{server.server_port}/v1/traces",
+                }
+                if experiment:
+                    variables["OTEL_EXPORTER_OTLP_TRACES_HEADERS"] = f"x-mlflow-experiment-id={experiment}"
+                with patch.dict("os.environ", variables, clear=True):
+                    provider = telemetry._initialize()
+                    self.assertIsNotNone(provider)
+                    with provider.get_tracer(__name__).start_as_current_span("test"):
+                        pass
+                    self.assertTrue(provider.force_flush())
+                    provider.shutdown()
+                self.assertEqual(received[-1], experiment or "0")
+        finally:
+            telemetry._capture_content = previous_capture
+            server.shutdown()
+            thread.join()
+            server.server_close()
+
+    def test_assignments_export_to_their_own_experiment(self):
+        received = []
+        previous_capture = telemetry._capture_content
+
+        class Receiver(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                received.append((self.headers.get("x-mlflow-experiment-id"), body))
+                self.send_response(200)
+                self.end_headers()
+
+            def log_message(self, *_args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Receiver)
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        telemetry._provider, telemetry._initialized = None, False
+        try:
+            with patch.dict("os.environ", {
+                "TELEMETRY": "true",
+                "TELEMETRY_URL": f"http://127.0.0.1:{server.server_port}/v1/traces",
+            }, clear=True):
+                @telemetry.assignment_context
+                def process(_assignment):
+                    with telemetry.span("inner"):
+                        pass
+                    return {"status": "succeeded"}
+
+                for experiment, task in (("11", "task-eleven"), ("12", "task-twelve")):
+                    process({"stepKind": "inference", "work": {
+                        "taskType": task, "traceContext": {
+                            "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+                            "experimentId": experiment,
+                        },
+                    }})
+                telemetry.flush()
+                telemetry.shutdown()
+            for experiment, own, other in (("11", b"task-eleven", b"task-twelve"),
+                                            ("12", b"task-twelve", b"task-eleven")):
+                bodies = b"".join(body for header, body in received if header == experiment)
+                self.assertIn(own, bodies)
+                self.assertNotIn(other, bodies)
+                self.assertIn(b"inner", bodies)
+        finally:
+            telemetry._capture_content = previous_capture
+            server.shutdown()
+            thread.join()
+            server.server_close()
+
     def test_stream_timing_uses_first_output_including_reasoning(self):
         client = object.__new__(LLMService)
         client.url = "http://127.0.0.1:18082"
@@ -160,6 +294,26 @@ class TelemetryBoundaryTest(unittest.TestCase):
             span = self.exporter.get_finished_spans()[-1]
             self.assertEqual(span.attributes.get("gen_ai.response.time_to_first_chunk"), first_chunk)
             self.assertNotIn("PRIVATE_REASONING", span.to_json())
+
+    def test_stream_content_follows_export_configuration(self):
+        client = object.__new__(LLMService)
+        client.url = "http://127.0.0.1:18082"
+        chunk = {"choices": [{"delta": {"content": "example answer"}}]}
+        for configured in (False, True):
+            response = io.BytesIO(b"data: " + json.dumps(chunk).encode() + b"\n\n")
+            with (
+                patch.object(telemetry, "_capture_content", configured),
+                patch.object(client, "_model_field", return_value={"model": "model-id"}),
+                patch.object(client, "_sampling_kwargs", return_value={}),
+                patch.object(client, "_prepare_request", return_value=({"engine": None, "adapter": None}, {})),
+                patch("services.llm_service._post", return_value=response),
+            ):
+                self.assertEqual(list(client.chat_stream([
+                    {"role": "user", "content": "example question"},
+                ])), ["example answer"])
+            attributes = self.exporter.get_finished_spans()[-1].attributes
+            self.assertEqual("gen_ai.input.messages" in attributes, configured)
+            self.assertEqual("gen_ai.output.messages" in attributes, configured)
 
 
 if __name__ == "__main__":

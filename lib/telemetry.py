@@ -7,14 +7,19 @@ import json
 import logging
 import os
 import re
+from threading import RLock
 from urllib.parse import urlsplit
 from lib.execution.inference_capture import (
-    current_capture, observe_inference, response_metadata, update_observation,
+    observe_inference, response_metadata, update_observation,
 )
 
 _provider = None
 _initialized = False
 _capture_content = False
+_experiment_providers = {}
+_provider_lock = RLock()
+_exporter_config = {}
+_experiment_id = ContextVar("documents_experiment_id", default=None)
 _MAX_CONTENT_BYTES = 64 * 1024
 _execution_ids = ContextVar("documents_execution_ids", default=None)
 _parent = re.compile(r"00-(?!0{32}-)[0-9a-f]{32}-(?!0{16}-)[0-9a-f]{16}-0[01]\Z")
@@ -22,7 +27,13 @@ _parent = re.compile(r"00-(?!0{32}-)[0-9a-f]{32}-(?!0{16}-)[0-9a-f]{16}-0[01]\Z"
 
 def safe_trace_context(value):
     parent = value.get("traceparent") if isinstance(value, dict) else None
-    return {"traceparent": parent} if isinstance(parent, str) and _parent.fullmatch(parent) else {}
+    if not isinstance(parent, str) or not _parent.fullmatch(parent):
+        return {}
+    result = {"traceparent": parent}
+    experiment = value.get("experimentId")
+    if isinstance(experiment, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,128}", experiment):
+        result["experimentId"] = experiment
+    return result
 
 
 def safe_endpoint(value):
@@ -48,20 +59,26 @@ def initialize():
 
 
 def _initialize():
-    global _provider, _initialized, _capture_content
+    global _provider, _initialized, _capture_content, _experiment_providers, _exporter_config
     if _initialized:
         return _provider
     _initialized = True
-    endpoint = os.environ.get("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
+    if os.environ.get("TELEMETRY") == "false":
+        return None
+    simple_config = os.environ.get("TELEMETRY") == "true"
+    endpoint = os.environ.get("TELEMETRY_URL") if simple_config else os.environ.get("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
     base = os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT")
-    if os.environ.get("OTEL_SDK_DISABLED") == "true" or not (endpoint or base):
+    if (not simple_config and os.environ.get("OTEL_SDK_DISABLED") == "true") or not (endpoint or (base and not simple_config)):
         return None
     endpoint = endpoint or base.rstrip("/") + "/v1/traces"
     protocol = os.environ.get("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", os.environ.get("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf"))
-    if not safe_endpoint(endpoint) or protocol != "http/protobuf":
+    if not safe_endpoint(endpoint) or (not simple_config and protocol != "http/protobuf"):
         logging.getLogger(__name__).warning("OpenTelemetry disabled: invalid endpoint or protocol")
         return None
-    _capture_content = os.getenv("OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT", "NO_CONTENT").upper() in {
+    capture_mode = os.getenv("OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT")
+    if capture_mode is None:
+        capture_mode = os.getenv("OTEL_CAPTURE_CONTENT", "NO_CONTENT")
+    _capture_content = simple_config or capture_mode.upper() in {
         "SPAN_ONLY", "SPAN_AND_EVENT",
     }
     try:
@@ -69,7 +86,8 @@ def _initialize():
         from opentelemetry.sdk.trace import TracerProvider, SpanLimits
         from opentelemetry.sdk.trace.sampling import ParentBased, ALWAYS_ON
         from opentelemetry.sdk.trace.export import BatchSpanProcessor
-        from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+        from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter, Compression
+        _experiment_providers = {}
         _provider = TracerProvider(
             resource=Resource({"service.name": "documents-models"}),
             sampler=ParentBased(ALWAYS_ON),
@@ -82,8 +100,27 @@ def _initialize():
         )
         # Respect SDK timeout configuration; a slow acknowledgement must not
         # inherit the former three-second request/flush cutoff.
+        headers = None
+        if simple_config and not (os.getenv("OTEL_EXPORTER_OTLP_TRACES_HEADERS") or os.getenv("OTEL_EXPORTER_OTLP_HEADERS")):
+            headers = {"x-mlflow-experiment-id": "0"}
+        from opentelemetry.util.re import parse_env_headers
+        raw_headers = os.getenv("OTEL_EXPORTER_OTLP_TRACES_HEADERS") or os.getenv("OTEL_EXPORTER_OTLP_HEADERS") or ""
+        parsed_headers = parse_env_headers(raw_headers, liberal=True) if raw_headers else {}
+        if headers:
+            parsed_headers.update(headers)
+        def env_setting(name):
+            return os.getenv("OTEL_EXPORTER_OTLP_TRACES_" + name) or os.getenv("OTEL_EXPORTER_OTLP_" + name)
+        _exporter_config = {
+            "endpoint": endpoint,
+            "headers": parsed_headers,
+            "certificate_file": env_setting("CERTIFICATE"),
+            "client_key_file": env_setting("CLIENT_KEY"),
+            "client_certificate_file": env_setting("CLIENT_CERTIFICATE"),
+            "timeout": float(env_setting("TIMEOUT")) if env_setting("TIMEOUT") else None,
+            "compression": Compression(env_setting("COMPRESSION")) if env_setting("COMPRESSION") else None,
+        }
         _provider.add_span_processor(BatchSpanProcessor(
-            OTLPSpanExporter(endpoint=endpoint), max_queue_size=512,
+            OTLPSpanExporter(endpoint=endpoint, headers=headers), max_queue_size=512,
             max_export_batch_size=64, schedule_delay_millis=1000,
         ))
         atexit.register(shutdown)
@@ -95,19 +132,61 @@ def _initialize():
     return _provider
 
 
+def provider_for_experiment(experiment):
+    with _provider_lock:
+        return _provider_for_experiment(experiment)
+
+
+def _provider_for_experiment(experiment):
+    if not experiment or not _exporter_config:
+        return _provider
+    if experiment not in _experiment_providers:
+        from opentelemetry.sdk.resources import Resource
+        from opentelemetry.sdk.trace import TracerProvider, SpanLimits
+        from opentelemetry.sdk.trace.sampling import ParentBased, ALWAYS_ON
+        from opentelemetry.sdk.trace.export import BatchSpanProcessor
+        from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+        config = dict(_exporter_config)
+        config["headers"] = {key: value for key, value in config["headers"].items()
+                             if key.lower() != "x-mlflow-experiment-id"}
+        config["headers"]["x-mlflow-experiment-id"] = experiment
+        provider = TracerProvider(
+            resource=Resource({"service.name": "documents-models"}),
+            sampler=ParentBased(ALWAYS_ON),
+            span_limits=SpanLimits(max_attributes=32, max_attribute_length=_MAX_CONTENT_BYTES if _capture_content else 160,
+                                   max_events=0, max_links=0),
+            shutdown_on_exit=False,
+        )
+        provider.add_span_processor(BatchSpanProcessor(
+            OTLPSpanExporter(**config), max_queue_size=512, max_export_batch_size=64, schedule_delay_millis=1000,
+        ))
+        _experiment_providers[experiment] = provider
+    return _experiment_providers[experiment]
+
+
 def shutdown():
     if _provider:
         _provider.shutdown()
+    with _provider_lock:
+        providers = list(_experiment_providers.values())
+    for provider in providers:
+        provider.shutdown()
 
 
 def flush():
     if _provider:
         _provider.force_flush()
+    with _provider_lock:
+        providers = list(_experiment_providers.values())
+    for provider in providers:
+        provider.force_flush()
 
 
 @contextmanager
 def span(name, carrier=None, attributes=None, kind=None):
     provider = initialize()
+    if provider is not None:
+        provider = provider_for_experiment(_experiment_id.get())
     if provider is None:
         yield None
         return
@@ -139,6 +218,7 @@ def assignment_context(function):
         work = assignment.get("work") or {}
         carrier = safe_trace_context(work.get("traceContext"))
         token = attach(TraceContextTextMapPropagator().extract(carrier, context=Context()))
+        experiment_token = _experiment_id.set(carrier.get("experimentId"))
         ids = {}
         for key in ("executionId", "stepId", "operationId", "attemptId"):
             value = assignment.get(key)
@@ -169,6 +249,7 @@ def assignment_context(function):
                 return result
         finally:
             _execution_ids.reset(ids_token)
+            _experiment_id.reset(experiment_token)
             detach(token)
     return wrapped
 
@@ -250,7 +331,7 @@ def trace_post(function):
             return function(url, payload, stream=True)
         operation = "chat" if "messages" in payload else "text_completion"
         with inference_span(payload, operation) as current, observe_inference(payload, identity) as observation:
-            capture = current is not None and _capture_content and current_capture() is not None
+            capture = current is not None and _capture_content
             if capture:
                 messages = payload.get("messages")
                 if messages is None and isinstance(payload.get("prompt"), str):
@@ -305,3 +386,19 @@ def _set_messages(current, key, messages):
     encoded = json.dumps(messages, ensure_ascii=True, separators=(",", ":"))
     if len(encoded) <= _MAX_CONTENT_BYTES:
         current.set_attribute(key, encoded)
+
+
+def capture_input_messages(current, payload):
+    if current is not None and _capture_content:
+        _set_messages(current, "gen_ai.input.messages", _text_messages(payload.get("messages")))
+
+
+def captures_inference_content(current):
+    return current is not None and _capture_content
+
+
+def capture_output_messages(current, text):
+    if current is not None and _capture_content and text:
+        _set_messages(current, "gen_ai.output.messages", _text_messages([
+            {"role": "assistant", "content": text},
+        ]))

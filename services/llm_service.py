@@ -19,7 +19,10 @@ import re
 
 from lib.llm.config import get_inference_sampling
 from services import llama_server, managed_engine
-from lib.telemetry import trace_post, inference_span, inference_response
+from lib.telemetry import (
+    trace_post, inference_span, inference_response,
+    capture_input_messages, capture_output_messages, captures_inference_content,
+)
 from lib.execution.inference_capture import current_capture, CaptureError, observe_inference, engine_properties, safe_model
 
 logger = logging.getLogger(__name__)
@@ -460,7 +463,10 @@ class LLMService:
         started = time.monotonic()
         identity, properties = self._prepare_request(body)
         first_chunk = False
+        captured_response = []
+        response_bytes = 0
         with inference_span(body) as current_span, observe_inference(body, identity) as observation:
+            capture_input_messages(current_span, body)
             try:
                 resp = _post(f"{self.url}/v1/chat/completions", body, stream=True)
                 with resp:
@@ -484,7 +490,14 @@ class LLMService:
                         except (json.JSONDecodeError, IndexError, TypeError, AttributeError):
                             piece = ""
                         if piece:
+                            if captures_inference_content(current_span):
+                                response_bytes += len(piece.encode("utf-8"))
+                                if response_bytes <= 64 * 1024:
+                                    captured_response.append(piece)
                             yield piece
+
+                    if response_bytes <= 64 * 1024:
+                        capture_output_messages(current_span, "".join(captured_response))
 
             finally:
                 managed_engine.confirm(self.url, properties, identity)
