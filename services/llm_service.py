@@ -10,6 +10,7 @@ import json
 import logging
 import math
 import os
+import time
 import urllib.error
 import urllib.request
 from typing import Any, Dict, Iterator, List, Optional
@@ -456,7 +457,9 @@ class LLMService:
         }
         body.update(self._model_field())
         body.update(self._sampling_kwargs())
+        started = time.monotonic()
         identity, properties = self._prepare_request(body)
+        first_chunk = False
         with inference_span(body) as current_span, observe_inference(body, identity) as observation:
             try:
                 resp = _post(f"{self.url}/v1/chat/completions", body, stream=True)
@@ -468,10 +471,15 @@ class LLMService:
                         payload = line[len("data:"):].strip()
                         if payload == "[DONE]":
                             break
+                        received_at = time.monotonic() if current_span is not None and not first_chunk else None
                         try:
                             chunk = json.loads(payload)
                             inference_response(current_span, chunk, observation)
-                            delta = (chunk.get("choices") or [{}])[0].get("delta") or {}
+                            choices = chunk.get("choices") or []
+                            if received_at is not None and _has_chat_stream_output(choices):
+                                current_span.set_attribute("gen_ai.response.time_to_first_chunk", received_at - started)
+                                first_chunk = True
+                            delta = (choices or [{}])[0].get("delta") or {}
                             piece = delta.get("content") or ""
                         except (json.JSONDecodeError, IndexError, TypeError, AttributeError):
                             piece = ""
@@ -480,6 +488,25 @@ class LLMService:
 
             finally:
                 managed_engine.confirm(self.url, properties, identity)
+
+
+def _has_chat_stream_output(choices):
+    for choice in choices:
+        delta = choice.get("delta") if isinstance(choice, dict) else None
+        if not isinstance(delta, dict):
+            continue
+        if any(delta.get(key) for key in ("content", "reasoning_content", "reasoning", "refusal")):
+            return True
+        audio = delta.get("audio")
+        if isinstance(audio, dict) and (audio.get("data") or audio.get("transcript")):
+            return True
+        function_calls = [delta.get("function_call")]
+        tool_calls = delta.get("tool_calls")
+        if isinstance(tool_calls, list):
+            function_calls.extend(tool.get("function") for tool in tool_calls if isinstance(tool, dict))
+        if any(isinstance(call, dict) and (call.get("name") or call.get("arguments")) for call in function_calls):
+            return True
+    return False
 
 
 def _content_of(resp: Dict[str, Any]) -> str:

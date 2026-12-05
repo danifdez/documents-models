@@ -235,9 +235,12 @@ class InferenceCaptureTest(unittest.TestCase):
             self.assertEqual(result['status'], 'succeeded')
             self.assertTrue(uploads)
             spans = exporter.get_finished_spans()
-            self.assertEqual(len(spans), 1)
-            self.assertNotIn('PRIVATE_SOURCE', spans[0].to_json())
-            self.assertNotIn('PRIVATE_HEADER', spans[0].to_json())
+            self.assertEqual(len(spans), 2)
+            model, worker = spans
+            self.assertEqual(model.parent.span_id, worker.context.span_id)
+            for span in spans:
+                self.assertNotIn('PRIVATE_SOURCE', span.to_json())
+                self.assertNotIn('PRIVATE_HEADER', span.to_json())
         finally:
             provider.shutdown()
 

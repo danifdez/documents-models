@@ -1,3 +1,5 @@
+import io
+import json
 import unittest
 from unittest.mock import patch
 
@@ -6,6 +8,7 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from services.llm_service import LLMService
 
 
 class TelemetryBoundaryTest(unittest.TestCase):
@@ -53,6 +56,56 @@ class TelemetryBoundaryTest(unittest.TestCase):
         self.assertEqual(inference.attributes["gen_ai.usage.input_tokens"], 12)
         self.assertNotIn(private, inference.to_json())
 
+    def test_model_calls_are_children_of_inference_steps_and_code_steps_are_traced(self):
+        parent = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
+
+        @telemetry.assignment_context
+        def run(assignment):
+            if assignment["stepKind"] == "inference":
+                with telemetry.inference_span({"model": "model-id"}, "chat"):
+                    pass
+            return {"status": "succeeded"}
+
+        carrier = {"traceparent": parent}
+        run({"stepKind": "code", "work": {"taskType": "detect-language", "traceContext": carrier}})
+        run({"stepKind": "inference", "work": {
+            "taskType": "translate", "spanName": "Translate text", "traceContext": carrier,
+        }})
+
+        code, inference, worker = self.exporter.get_finished_spans()
+        self.assertEqual(code.name, "detect-language")
+        self.assertEqual(code.kind.name, "CONSUMER")
+        self.assertEqual(code.attributes["execution.step.task_type"], "detect-language")
+        self.assertEqual(worker.name, "Translate text")
+        self.assertEqual(worker.kind.name, "CONSUMER")
+        self.assertEqual(worker.attributes["execution.step.task_type"], "translate")
+        self.assertEqual(inference.name, "chat model-id")
+        self.assertEqual(inference.kind.name, "CLIENT")
+        self.assertEqual(inference.parent.span_id, worker.context.span_id)
+        self.assertEqual(worker.context.trace_id, code.context.trace_id)
+
+    def test_genai_messages_require_export_configuration_and_an_assignment_grant(self):
+        @telemetry.trace_post
+        def post(_url, _payload, stream=False):
+            return {"id": "response-1", "model": "model-id",
+                    "choices": [{"message": {"role": "assistant", "content": "example answer"}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 9, "completion_tokens": 4,
+                              "prompt_tokens_details": {"cached_tokens": 3}}}
+
+        for configured, grant in ((False, None), (True, None), (False, object()), (True, object())):
+            with patch.object(telemetry, "_capture_content", configured), patch.object(telemetry, "current_capture", return_value=grant):
+                post("http://127.0.0.1/v1/chat/completions", {"messages": [{"role": "user", "content": "example question"}]})
+            attrs = self.exporter.get_finished_spans()[-1].attributes
+            self.assertEqual(attrs["gen_ai.usage.cache_read.input_tokens"], 3)
+            self.assertEqual(tuple(attrs["gen_ai.response.finish_reasons"]), ("stop",))
+            if configured and grant:
+                self.assertEqual(json.loads(attrs["gen_ai.input.messages"]),
+                                 [{"role": "user", "parts": [{"type": "text", "content": "example question"}]}])
+                self.assertEqual(json.loads(attrs["gen_ai.output.messages"])[0]["finish_reason"], "stop")
+            else:
+                self.assertNotIn("gen_ai.input.messages", attrs)
+                self.assertNotIn("gen_ai.output.messages", attrs)
+
     def test_assignment_context_is_restored_after_failure(self):
         from opentelemetry import trace
         before = trace.get_current_span().get_span_context()
@@ -79,6 +132,34 @@ class TelemetryBoundaryTest(unittest.TestCase):
         with patch.dict("os.environ", {"OTEL_SDK_DISABLED": "true", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "https://collector.example/v1/traces"}):
             with telemetry.span("disabled") as current:
                 self.assertIsNone(current)
+
+    def test_stream_timing_uses_first_output_including_reasoning(self):
+        client = object.__new__(LLMService)
+        client.url = "http://127.0.0.1:18082"
+        role = {"choices": [{"delta": {"role": "assistant"}}]}
+        reasoning = {"choices": [{"delta": {"reasoning_content": "PRIVATE_REASONING"}}]}
+        text = {"choices": [{"delta": {"content": "example answer"}}]}
+        usage = {"choices": [], "usage": {"prompt_tokens": 9, "completion_tokens": 4}}
+
+        for events, expected_text, first_chunk in (
+            ([role, reasoning, text, usage], ["example answer"], 0.5),
+            ([role, usage], [], None),
+        ):
+            response = io.BytesIO(b"".join(
+                b"data: " + json.dumps(event).encode() + b"\n\n" for event in events
+            ))
+            with (
+                patch.object(client, "_model_field", return_value={"model": "model-id"}),
+                patch.object(client, "_sampling_kwargs", return_value={}),
+                patch.object(client, "_prepare_request", return_value=({"engine": None, "adapter": None}, {})),
+                patch("services.llm_service._post", return_value=response),
+                patch("services.llm_service.time") as clock,
+            ):
+                clock.monotonic.side_effect = [10.0, 10.1, 10.5]
+                self.assertEqual(list(client.chat_stream([])), expected_text)
+            span = self.exporter.get_finished_spans()[-1]
+            self.assertEqual(span.attributes.get("gen_ai.response.time_to_first_chunk"), first_chunk)
+            self.assertNotIn("PRIVATE_REASONING", span.to_json())
 
 
 if __name__ == "__main__":
