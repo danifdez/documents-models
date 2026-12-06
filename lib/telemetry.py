@@ -190,12 +190,19 @@ def span(name, carrier=None, attributes=None, kind=None):
     if provider is None:
         yield None
         return
-    from opentelemetry.trace import Status, StatusCode, SpanKind
+    from opentelemetry.trace import Status, StatusCode, SpanKind, get_current_span
     from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
     from opentelemetry.context import Context
     parent = None if carrier is None else TraceContextTextMapPropagator().extract(safe_trace_context(carrier), context=Context())
+    span_attributes = dict(attributes or {})
+    is_root = not get_current_span(parent).get_span_context().is_valid
+    for attribute, variable in (("git.branch", "TRAINER_GIT_BRANCH"), ("git.commit", "TRAINER_GIT_COMMIT")):
+        if value := os.getenv(variable):
+            span_attributes[attribute] = value
+            if is_root:
+                span_attributes[f"mlflow.traceTag.{attribute}"] = value
     with provider.get_tracer("documents-models").start_as_current_span(
-        name, context=parent, attributes=attributes or {},
+        name, context=parent, attributes=span_attributes,
         kind=SpanKind.INTERNAL if kind is None else kind,
         record_exception=False, set_status_on_exception=False,
     ) as current:
