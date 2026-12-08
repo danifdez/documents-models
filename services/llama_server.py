@@ -32,6 +32,7 @@ from services import managed_engine
 
 from lib.llm.config import (
     active_deployments,
+    configured_summary_models,
     get_llm_defaults,
     get_tasks,
     llm_params_for,
@@ -267,6 +268,19 @@ def engine_defaults() -> Dict[str, Any]:
             return int(fallback)
 
     models_dir = os.environ.get("LLAMA_SERVER_MODELS_DIR", "").strip()
+    if not models_dir:
+        inference_models = configured_summary_models()
+        if inference_models:
+            model_dir = os.path.abspath(os.path.dirname(params["model_path"]))
+            for selected in inference_models:
+                if not os.path.isfile(selected):
+                    raise RuntimeError(f"Configured inference model does not exist: {selected}")
+                if os.path.abspath(os.path.dirname(selected)) != model_dir:
+                    raise RuntimeError(
+                        f"Configured inference model is outside the engine model directory: {selected}. "
+                        "Use LLAMA_SERVER_MODELS_DIR to supply its router directory."
+                    )
+            models_dir = model_dir
 
     def _gpu_layers(name: str, fallback: Any) -> int | str:
         raw = os.environ.get(name, "").strip()

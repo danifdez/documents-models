@@ -8,7 +8,9 @@ from typing import Any, Dict, List
 from lib.llm.config import get_llm_params
 from lib.llm.prompts import get_prompt
 from lib.llm.text import strip_dense_blobs, truncate_for_llm
+from lib.telemetry import inference_role
 from services.llm_service import get_llm_service
+from .inference_settings import call_model, call_settings, generation_settings
 
 _SUMMARY_SYSTEM = get_prompt("summarize", "prompts/summary_system.md").strip()
 _SUMMARY_USER = get_prompt("summarize", "prompts/summary_user.md")
@@ -108,6 +110,8 @@ def _summarize_chunk(text: str, target_language: str, cfg: Dict[str, Any]) -> st
         max_default=1050,
         per_unit_default=4,
     )
+    generation = generation_settings(cfg, max_tokens)
+    max_tokens = generation["max_tokens"]
     safe_text = truncate_for_llm(
         cleaned,
         {**cfg, "dynamic_output_tokens": max_tokens},
@@ -127,10 +131,8 @@ def _summarize_chunk(text: str, target_language: str, cfg: Dict[str, Any]) -> st
                 ),
             },
         ],
-        max_tokens=max_tokens,
         response_format=_section_response_format(),
-        temperature=0.0,
-        seed=int(cfg.get("seed", 0)),
+        **generation,
     )
     return _parse_section_summary(raw)
 
@@ -258,13 +260,15 @@ def _write_summary(
             ),
         },
     ]
-    generation = {
-        "max_tokens": max_tokens,
-        "response_format": _summary_response_format(min_paragraphs, max_paragraphs),
-        "temperature": 0.0,
-        "seed": int(cfg.get("seed", 0)),
-    }
-    summary = _parse_summary(llm.chat(messages, **generation), min_paragraphs, max_paragraphs)
+    response_format = _summary_response_format(min_paragraphs, max_paragraphs)
+    with inference_role("initial"):
+        summary = _parse_summary(
+            call_model(cfg, "initial", llm).chat(
+                messages, response_format=response_format,
+                **generation_settings(call_settings(cfg, "initial"), max_tokens),
+            ),
+            min_paragraphs, max_paragraphs,
+        )
     if explicit_limit and _word_count(summary) > max_words:
         messages = [
             messages[0],
@@ -274,7 +278,14 @@ def _write_summary(
                 "the essential information."
             )},
         ]
-        summary = _parse_summary(llm.chat(messages, **generation), min_paragraphs, max_paragraphs)
+        with inference_role("rewrite"):
+            summary = _parse_summary(
+                call_model(cfg, "rewrite", llm).chat(
+                    messages, response_format=response_format,
+                    **generation_settings(call_settings(cfg, "rewrite"), max_tokens),
+                ),
+                min_paragraphs, max_paragraphs,
+            )
         if _word_count(summary) > max_words:
             raise ValueError("summary exceeds the requested word limit")
     return summary

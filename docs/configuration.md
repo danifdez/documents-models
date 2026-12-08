@@ -35,3 +35,15 @@ The current defaults retrieve five passages, require a relevance score of 0.35, 
 Most supporting models are downloaded on first use or during installation. Translation uses a separate model for each language pair. If a required model is unavailable, the affected action fails explicitly rather than silently returning a substitute result.
 
 Standalone installations can choose a CPU or compatible NVIDIA GPU package from the desktop application's Local Server settings.
+
+### Summary inference settings
+
+The worker copies `resources/inference/config.example.json` into
+`config/inference/config.json` on first use. Edit the local file and restart
+the worker to apply changes. `MODELS_INFERENCE_PATH` selects a different file.
+The map and compose settings are independent. The initial composition and a
+possible rewrite inherit the compose settings for fields set to `null`.
+At the step level, a null token limit uses the existing dynamic budget and null
+sampling settings use the model-family defaults. Restart llama-server after
+changing a model. The local launcher routes between models in its configured
+model directory, and Trainer prepares a private router for managed evaluations.

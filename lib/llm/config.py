@@ -14,6 +14,7 @@ import logging
 import os
 import shutil
 import sys
+import tempfile
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +33,7 @@ else:
 _CONFIG_DIR = os.path.join(_PROJECT_DIR, 'config')
 _CONFIG_DEFAULT = os.path.join(_PROJECT_DIR, 'common', 'config.default.json')
 _TASKS_DEFAULT = os.path.join(_PROJECT_DIR, 'common', 'tasks.default.json')
+_TASK_INFERENCE_EXAMPLE = os.path.join(_PROJECT_DIR, 'resources', 'inference', 'config.example.json')
 _INFERENCE_DEFAULTS_FILE = os.path.join(_PROJECT_DIR, 'common', 'inference_defaults.json')
 
 # The active config/tasks can be redirected to writable files outside the bundle.
@@ -39,6 +41,10 @@ _INFERENCE_DEFAULTS_FILE = os.path.join(_PROJECT_DIR, 'common', 'inference_defau
 # chosen profile's feature flags; both are deep-merged on top of the defaults.
 _CONFIG_FILE = os.environ.get('MODELS_CONFIG_PATH') or os.path.join(_CONFIG_DIR, 'config.json')
 _TASKS_FILE = os.environ.get('MODELS_TASKS_PATH') or os.path.join(_CONFIG_DIR, 'tasks.json')
+_TASK_INFERENCE_FILE = os.environ.get('MODELS_INFERENCE_PATH') or os.path.join(
+    os.path.dirname(_CONFIG_FILE), 'inference', 'config.json',
+)
+_SUMMARY_TASKS = {'summarize-map', 'summarize-compose'}
 
 # Fine-tuned adapters deployed per task: {"tasks": {"<task>": {"enabled": true,
 # "path": "…/adapter.gguf", "sha256": "…", "scale": 1.0}}}. Whoever trains
@@ -66,6 +72,7 @@ def _deployments_file() -> str:
 _config = None
 _tasks = None
 _inference_defaults = None
+_summary_inference = None
 
 # Used when the model filename matches no family pattern. Conservative, low-variance
 # sampling so an unrecognised model still gets sane values instead of llama.cpp's
@@ -90,17 +97,25 @@ def _deep_merge(base: dict, override: dict) -> dict:
     return result
 
 
-def _ensure_file(target: str, default: str, label: str) -> None:
-    # In a frozen bundle the data dir is read-only; never try to write there.
-    if _FROZEN:
+def _ensure_file(target: str, default: str, label: str, *, writable_bundle_config: bool = False) -> None:
+    if (_FROZEN and not writable_bundle_config) or os.path.exists(target):
         return
-    if not os.path.exists(target):
-        os.makedirs(os.path.dirname(target), exist_ok=True)
-        if os.path.exists(default):
-            shutil.copy2(default, target)
-            logger.info("Created %s from defaults", label)
-        else:
-            logger.warning("Default file not found: %s", default)
+    if not os.path.exists(default):
+        logger.warning("Default file not found: %s", default)
+        return
+
+    directory = os.path.dirname(target) or '.'
+    os.makedirs(directory, exist_ok=True)
+    # A worker and its engine can start at the same time. Publish a complete
+    # file while preserving anything another process has already created.
+    with tempfile.TemporaryDirectory(dir=directory) as temporary:
+        seed = os.path.join(temporary, 'config.json')
+        shutil.copy2(default, seed)
+        try:
+            os.link(seed, target)
+        except FileExistsError:
+            return
+    logger.info("Created %s from defaults", label)
 
 
 def _load_json(path: str) -> dict:
@@ -202,6 +217,64 @@ def active_deployments() -> dict:
     return out
 
 
+def _load_summary_inference() -> tuple[dict, dict]:
+    global _summary_inference
+    if _summary_inference is None:
+        _ensure_file(
+            _TASK_INFERENCE_FILE, _TASK_INFERENCE_EXAMPLE, 'inference config.json',
+            writable_bundle_config=bool(os.environ.get('MODELS_INFERENCE_PATH') or os.environ.get('MODELS_CONFIG_PATH')),
+        )
+        _summary_inference = _load_json(_TASK_INFERENCE_EXAMPLE), _load_json(_TASK_INFERENCE_FILE)
+    return _summary_inference
+
+
+def _resolve_inference_model(settings: dict) -> dict:
+    model = settings.get('model')
+    if isinstance(model, str) and os.path.dirname(model):
+        settings['model_path'] = os.path.abspath(os.path.join(os.path.dirname(_TASK_INFERENCE_FILE), model))
+    return settings
+
+
+def configured_summary_models() -> set[str]:
+    """Resolve the model files explicitly selected in the local inference configuration."""
+    defaults, local = _load_summary_inference()
+    models = set()
+    for target, settings in local.items():
+        task_name = target.partition('.')[0]
+        if task_name not in _SUMMARY_TASKS:
+            continue
+        model = settings.get('model')
+        if model and model != defaults.get(target, {}).get('model'):
+            task = get_task_config(task_name)
+            task.pop('model_path', None)
+            task.update(_resolve_inference_model({'model': model}))
+            models.add(llm_params_for(task)['model_path'])
+    return models
+
+
+def _summary_inference_settings(task_name: str, task: dict) -> dict:
+    defaults, local = _load_summary_inference()
+    task_defaults = defaults.get(task_name, {})
+    settings = {**task_defaults, **local.get(task_name, {})}
+    # Keep model and token-budget settings inherited from existing task configuration
+    # until the operator supplies a different value in the inference configuration.
+    for key in ('model', 'output_max_tokens'):
+        if settings.get(key) == task_defaults.get(key) and key in task:
+            settings.pop(key, None)
+    if settings.get('model') is not None:
+        task.pop('model_path', None)
+    updates = _resolve_inference_model({key: value for key, value in settings.items() if value is not None})
+    calls = {}
+    for call in ('initial', 'rewrite'):
+        target = f'{task_name}.{call}'
+        if target in defaults or target in local:
+            values = {**defaults.get(target, {}), **local.get(target, {})}
+            calls[call] = _resolve_inference_model({key: value for key, value in values.items() if value is not None})
+    if calls:
+        updates['inference_calls'] = calls
+    return _deep_merge(task, updates)
+
+
 def get_task_config(task_name: str) -> dict:
     """Get configuration for a specific task.
 
@@ -219,6 +292,9 @@ def get_task_config(task_name: str) -> dict:
         with open(override_path, 'r', encoding='utf-8') as f:
             overrides = json.load(f)
         base.update(overrides)
+
+    if task_name in _SUMMARY_TASKS:
+        base = _summary_inference_settings(task_name, base)
 
     deployment = active_deployments().get(task_name)
     if deployment:

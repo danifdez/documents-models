@@ -16,6 +16,7 @@ def collect_namespace_modules(root):
 
 datas = [
     ('common', 'common'),
+    ('resources/inference/config.example.json', 'resources/inference'),
     ('tasks', 'tasks'),
     ('services/prompt_templates', 'services/prompt_templates'),
 ]

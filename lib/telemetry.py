@@ -22,6 +22,7 @@ _exporter_config = {}
 _experiment_id = ContextVar("documents_experiment_id", default=None)
 _MAX_CONTENT_BYTES = 64 * 1024
 _execution_ids = ContextVar("documents_execution_ids", default=None)
+_inference_role = ContextVar("documents_inference_role", default=None)
 _parent = re.compile(r"00-(?!0{32}-)[0-9a-f]{32}-(?!0{16}-)[0-9a-f]{16}-0[01]\Z")
 
 
@@ -262,6 +263,15 @@ def assignment_context(function):
 
 
 @contextmanager
+def inference_role(role):
+    token = _inference_role.set(role)
+    try:
+        yield
+    finally:
+        _inference_role.reset(token)
+
+
+@contextmanager
 def inference_span(payload, operation="chat"):
     if initialize() is None:
         yield None
@@ -269,6 +279,8 @@ def inference_span(payload, operation="chat"):
     from opentelemetry.trace import SpanKind
 
     attrs = {**(_execution_ids.get() or {}), "gen_ai.operation.name": operation, "gen_ai.provider.name": "llama.cpp"}
+    if role := _inference_role.get():
+        attrs["execution.inference.role"] = role
     model = payload.get("model")
     if isinstance(model, str) and re.fullmatch(r"[\w.:-]{1,120}", model, flags=re.ASCII):
         attrs["gen_ai.request.model"] = model
@@ -276,9 +288,11 @@ def inference_span(payload, operation="chat"):
         ("temperature", "temperature"), ("top_p", "top_p"), ("top_k", "top_k"),
         ("max_tokens", "max_tokens"), ("n_predict", "max_tokens"),
         ("frequency_penalty", "frequency_penalty"), ("presence_penalty", "presence_penalty"),
+        ("seed", "seed"),
     ):
         value = payload.get(key)
-        if type(value) in (int, float) and -1 <= value <= 1_000_000:
+        limit = 2_147_483_647 if key == "seed" else 1_000_000
+        if type(value) in (int, float) and -1 <= value <= limit:
             attrs["gen_ai.request." + attr] = value
     if isinstance(payload.get("stream"), bool):
         attrs["gen_ai.request.stream"] = payload["stream"]

@@ -1,5 +1,7 @@
 import json
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import ANY, patch
 
 from common.execution_registry import TASK_HANDLERS
@@ -37,6 +39,29 @@ class SummarizeStepTest(unittest.TestCase):
         finalize_config = get_task_config("summarize-finalize")
         self.assertEqual(finalize_config["type"], "utility")
         self.assertEqual(finalize_config["capabilities"], [])
+
+    def test_local_inference_file_is_seeded_and_applies_edits_to_one_call(self):
+        from lib.llm import config
+
+        with TemporaryDirectory() as directory:
+            local = Path(directory) / "config.json"
+            with patch.object(config, "_TASK_INFERENCE_FILE", str(local)), patch.object(
+                config, "_summary_inference", None,
+            ):
+                self.assertEqual(get_task_config("summarize-compose")["temperature"], 0.0)
+                self.assertEqual(local.read_bytes(), Path(config._TASK_INFERENCE_EXAMPLE).read_bytes())
+            with patch.object(config, "_TASK_INFERENCE_FILE", str(local)), patch.object(
+                config, "_summary_inference", None,
+            ):
+                data = json.loads(local.read_text(encoding="utf-8"))
+                data["summarize-compose.initial"]["temperature"] = 0.2
+                local.write_text(json.dumps(data), encoding="utf-8")
+                compose = get_task_config("summarize-compose")
+                self.assertEqual(compose["temperature"], 0.0)
+                self.assertEqual(compose["inference_calls"]["initial"]["temperature"], 0.2)
+                self.assertEqual(compose["inference_calls"]["rewrite"], {})
+                self.assertEqual(get_task_config("summarize-map")["temperature"], 0.0)
+                self.assertEqual(json.loads(local.read_text(encoding="utf-8")), data)
 
     def test_registers_only_durable_summarize_capabilities(self):
         self.assertIn("summarize-map", TASK_HANDLERS)
@@ -105,6 +130,26 @@ class SummarizeStepTest(unittest.TestCase):
         llm.chat.side_effect = [overlong, overlong]
         with self.assertRaisesRegex(ValueError, "exceeds the requested word limit"):
             summarize_task._write_summary(["Original paragraph."], "en", cfg, max_words=3)
+
+    @patch("tasks.summarize.summarize.get_llm_params", return_value={})
+    @patch("tasks.summarize.summarize.get_llm_service")
+    def test_rewrite_settings_do_not_change_initial_composition(self, service, _):
+        llm = service.return_value
+        llm.chat.side_effect = [
+            json.dumps({"paragraphs": ["Here are four words."]}),
+            json.dumps({"paragraphs": ["Three words suffice."]}),
+        ]
+        cfg = {"inference_calls": {"rewrite": {"temperature": 0.3, "max_tokens": 600, "top_p": 0.8}}}
+        self.assertEqual(
+            summarize_task._write_summary(["Source text."], "en", cfg, max_words=3),
+            "Three words suffice.",
+        )
+        initial, rewrite = [call.kwargs for call in llm.chat.call_args_list]
+        self.assertEqual(initial["temperature"], 0.0)
+        self.assertNotIn("sampling_overrides", initial)
+        self.assertEqual(rewrite["temperature"], 0.3)
+        self.assertEqual(rewrite["sampling_overrides"], {"top_p": 0.8})
+        self.assertEqual(rewrite["max_tokens"], 600)
 
     def test_steps_reject_missing_or_invalid_section_summaries(self):
         with self.assertRaisesRegex(ValueError, "requires summary partials"):
