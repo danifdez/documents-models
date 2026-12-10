@@ -31,6 +31,7 @@ else:
     _PROJECT_DIR = os.path.abspath(os.path.join(_BASE_DIR, '..', '..'))
 
 _CONFIG_DIR = os.path.join(_PROJECT_DIR, 'config')
+_CONFIG_FILENAME = 'config.json'
 _CONFIG_DEFAULT = os.path.join(_PROJECT_DIR, 'common', 'config.default.json')
 _TASKS_DEFAULT = os.path.join(_PROJECT_DIR, 'common', 'tasks.default.json')
 _TASK_INFERENCE_EXAMPLE = os.path.join(_PROJECT_DIR, 'resources', 'inference', 'config.example.json')
@@ -39,10 +40,10 @@ _INFERENCE_DEFAULTS_FILE = os.path.join(_PROJECT_DIR, 'common', 'inference_defau
 # The active config/tasks can be redirected to writable files outside the bundle.
 # Standalone writes config there with the embedded services' dynamic ports + the
 # chosen profile's feature flags; both are deep-merged on top of the defaults.
-_CONFIG_FILE = os.environ.get('MODELS_CONFIG_PATH') or os.path.join(_CONFIG_DIR, 'config.json')
+_CONFIG_FILE = os.environ.get('MODELS_CONFIG_PATH') or os.path.join(_CONFIG_DIR, _CONFIG_FILENAME)
 _TASKS_FILE = os.environ.get('MODELS_TASKS_PATH') or os.path.join(_CONFIG_DIR, 'tasks.json')
 _TASK_INFERENCE_FILE = os.environ.get('MODELS_INFERENCE_PATH') or os.path.join(
-    os.path.dirname(_CONFIG_FILE), 'inference', 'config.json',
+    os.path.dirname(_CONFIG_FILE), 'inference', _CONFIG_FILENAME,
 )
 _SUMMARY_TASKS = {'summarize-map', 'summarize-compose'}
 
@@ -109,7 +110,7 @@ def _ensure_file(target: str, default: str, label: str, *, writable_bundle_confi
     # A worker and its engine can start at the same time. Publish a complete
     # file while preserving anything another process has already created.
     with tempfile.TemporaryDirectory(dir=directory) as temporary:
-        seed = os.path.join(temporary, 'config.json')
+        seed = os.path.join(temporary, _CONFIG_FILENAME)
         shutil.copy2(default, seed)
         try:
             os.link(seed, target)
@@ -287,7 +288,7 @@ def get_task_config(task_name: str) -> dict:
     base = dict(tasks.get(task_name, {}))
 
     override_path = os.path.join(
-        _CONFIG_DIR, 'tasks', task_name, 'config.json')
+        _CONFIG_DIR, 'tasks', task_name, _CONFIG_FILENAME)
     if os.path.isfile(override_path):
         with open(override_path, 'r', encoding='utf-8') as f:
             overrides = json.load(f)
