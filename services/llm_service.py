@@ -477,18 +477,9 @@ class LLMService:
                         payload = line[len("data:"):].strip()
                         if payload == "[DONE]":
                             break
-                        received_at = time.monotonic() if current_span is not None and not first_chunk else None
-                        try:
-                            chunk = json.loads(payload)
-                            inference_response(current_span, chunk, observation)
-                            choices = chunk.get("choices") or []
-                            if received_at is not None and _has_chat_stream_output(choices):
-                                current_span.set_attribute("gen_ai.response.time_to_first_chunk", received_at - started)
-                                first_chunk = True
-                            delta = (choices or [{}])[0].get("delta") or {}
-                            piece = delta.get("content") or ""
-                        except (json.JSONDecodeError, IndexError, TypeError, AttributeError):
-                            piece = ""
+                        piece, first_chunk = _process_chat_stream_event(
+                            payload, current_span, observation, started, first_chunk,
+                        )
                         if piece:
                             if captures_inference_content(current_span):
                                 response_bytes += len(piece.encode("utf-8"))
@@ -501,6 +492,22 @@ class LLMService:
 
             finally:
                 managed_engine.confirm(self.url, properties, identity)
+
+
+def _process_chat_stream_event(payload, current_span, observation, started, first_chunk):
+    received_at = time.monotonic() if current_span is not None and not first_chunk else None
+    try:
+        chunk = json.loads(payload)
+        inference_response(current_span, chunk, observation)
+        choices = chunk.get("choices") or []
+        if received_at is not None and _has_chat_stream_output(choices):
+            current_span.set_attribute("gen_ai.response.time_to_first_chunk", received_at - started)
+            first_chunk = True
+        delta = (choices or [{}])[0].get("delta") or {}
+        piece = delta.get("content") or ""
+    except (json.JSONDecodeError, IndexError, TypeError, AttributeError):
+        piece = ""
+    return piece, first_chunk
 
 
 def _has_chat_stream_output(choices):
