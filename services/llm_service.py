@@ -513,13 +513,17 @@ def _has_chat_stream_output(choices):
         audio = delta.get("audio")
         if isinstance(audio, dict) and (audio.get("data") or audio.get("transcript")):
             return True
-        function_calls = [delta.get("function_call")]
-        tool_calls = delta.get("tool_calls")
-        if isinstance(tool_calls, list):
-            function_calls.extend(tool.get("function") for tool in tool_calls if isinstance(tool, dict))
-        if any(isinstance(call, dict) and (call.get("name") or call.get("arguments")) for call in function_calls):
+        if _has_chat_stream_function_call(delta):
             return True
     return False
+
+
+def _has_chat_stream_function_call(delta):
+    function_calls = [delta.get("function_call")]
+    tool_calls = delta.get("tool_calls")
+    if isinstance(tool_calls, list):
+        function_calls.extend(tool.get("function") for tool in tool_calls if isinstance(tool, dict))
+    return any(isinstance(call, dict) and (call.get("name") or call.get("arguments")) for call in function_calls)
 
 
 def _content_of(resp: Dict[str, Any]) -> str:
