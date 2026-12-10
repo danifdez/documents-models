@@ -94,6 +94,65 @@ class LlamaConfigurationTests(unittest.TestCase):
             "n_ctx": 4096, "n_threads": 4, "n_gpu_layers": "all", "lora_paths": [],
         })
 
+    def _engine_defaults_with_models(self, model_path, inference_models, directory=""):
+        with (
+            patch.dict(os.environ, {
+                "LLAMA_SERVER_MODEL": str(model_path),
+                "LLAMA_SERVER_MODELS_DIR": directory,
+            }, clear=True),
+            patch.object(llama_server, "llm_params_for", return_value={
+                "model_path": str(model_path), "n_ctx": 2048, "n_threads": 4, "n_gpu_layers": 0,
+            }),
+            patch.object(llama_server, "configured_summary_models", inference_models),
+            patch.object(llama_server, "active_deployments", return_value={}),
+        ):
+            return llama_server.engine_defaults()
+
+    def test_explicit_engine_directory_takes_precedence_over_inference(self):
+        inference_models = Mock(return_value=["/missing.gguf"])
+        engine = self._engine_defaults_with_models("/models/base.gguf", inference_models, "  /catalog  ")
+        self.assertEqual(engine["models_dir"], "/catalog")
+        inference_models.assert_not_called()
+
+    def test_engine_directory_is_unset_without_inference_models(self):
+        engine = self._engine_defaults_with_models("/models/base.gguf", Mock(return_value=[]))
+        self.assertIsNone(engine["models_dir"])
+
+    def test_engine_directory_is_inferred_for_models_in_the_same_directory(self):
+        with TemporaryDirectory() as directory:
+            models = [Path(directory) / name for name in ("one.gguf", "two.gguf")]
+            for model in models:
+                model.touch()
+            engine = self._engine_defaults_with_models(
+                Path(directory) / "base.gguf", Mock(return_value=list(map(str, models))),
+            )
+            self.assertEqual(engine["models_dir"], os.path.abspath(directory))
+
+    def test_engine_directory_rejects_missing_inference_model(self):
+        with TemporaryDirectory() as directory:
+            missing = Path(directory) / "missing.gguf"
+            with self.assertRaises(RuntimeError) as error:
+                self._engine_defaults_with_models(
+                    Path(directory) / "base.gguf", Mock(return_value=[str(missing)]),
+                )
+            self.assertEqual(str(error.exception), f"Configured inference model does not exist: {missing}")
+
+    def test_engine_directory_rejects_inference_model_in_another_directory(self):
+        with TemporaryDirectory() as directory:
+            other = Path(directory) / "other"
+            other.mkdir()
+            model = other / "present.gguf"
+            model.touch()
+            with self.assertRaises(RuntimeError) as error:
+                self._engine_defaults_with_models(
+                    Path(directory) / "base.gguf", Mock(return_value=[str(model)]),
+                )
+            self.assertEqual(
+                str(error.exception),
+                f"Configured inference model is outside the engine model directory: {model}. "
+                "Use LLAMA_SERVER_MODELS_DIR to supply its router directory.",
+            )
+
     def test_binary_resolution_prefers_explicit_then_executable_bundle_then_path(self):
         with TemporaryDirectory() as directory:
             bundled = Path(directory) / "llama-server"

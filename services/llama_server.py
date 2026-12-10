@@ -267,20 +267,7 @@ def engine_defaults() -> Dict[str, Any]:
         except (TypeError, ValueError):
             return int(fallback)
 
-    models_dir = os.environ.get("LLAMA_SERVER_MODELS_DIR", "").strip()
-    if not models_dir:
-        inference_models = configured_summary_models()
-        if inference_models:
-            model_dir = os.path.abspath(os.path.dirname(params["model_path"]))
-            for selected in inference_models:
-                if not os.path.isfile(selected):
-                    raise RuntimeError(f"Configured inference model does not exist: {selected}")
-                if os.path.abspath(os.path.dirname(selected)) != model_dir:
-                    raise RuntimeError(
-                        f"Configured inference model is outside the engine model directory: {selected}. "
-                        "Use LLAMA_SERVER_MODELS_DIR to supply its router directory."
-                    )
-            models_dir = model_dir
+    models_dir = _resolve_engine_models_dir(params)
 
     def _gpu_layers(name: str, fallback: Any) -> int | str:
         raw = os.environ.get(name, "").strip()
@@ -303,6 +290,24 @@ def engine_defaults() -> Dict[str, Any]:
         # line would silently answer as the base model.
         "lora_paths": _deployed_adapters(),
     }
+
+
+def _resolve_engine_models_dir(params: Dict[str, Any]) -> str:
+    models_dir = os.environ.get("LLAMA_SERVER_MODELS_DIR", "").strip()
+    if not models_dir:
+        inference_models = configured_summary_models()
+        if inference_models:
+            model_dir = os.path.abspath(os.path.dirname(params["model_path"]))
+            for selected in inference_models:
+                if not os.path.isfile(selected):
+                    raise RuntimeError(f"Configured inference model does not exist: {selected}")
+                if os.path.abspath(os.path.dirname(selected)) != model_dir:
+                    raise RuntimeError(
+                        f"Configured inference model is outside the engine model directory: {selected}. "
+                        "Use LLAMA_SERVER_MODELS_DIR to supply its router directory."
+                    )
+            models_dir = model_dir
+    return models_dir
 
 
 def _deployed_adapters() -> List[str]:
