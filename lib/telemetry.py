@@ -59,6 +59,40 @@ def initialize():
                 os.environ.pop(key, None)
 
 
+def _content_capture_enabled(simple_config):
+    capture_mode = os.getenv("OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT")
+    if capture_mode is None:
+        capture_mode = os.getenv("OTEL_CAPTURE_CONTENT", "NO_CONTENT")
+    return simple_config or capture_mode.upper() in {
+        "SPAN_ONLY", "SPAN_AND_EVENT",
+    }
+
+
+def _read_exporter_config(endpoint, simple_config, compression_type):
+    # Respect SDK timeout configuration; a slow acknowledgement must not
+    # inherit the former three-second request/flush cutoff.
+    headers = None
+    if simple_config and not (os.getenv("OTEL_EXPORTER_OTLP_TRACES_HEADERS") or os.getenv("OTEL_EXPORTER_OTLP_HEADERS")):
+        headers = {"x-mlflow-experiment-id": "0"}
+    from opentelemetry.util.re import parse_env_headers
+    raw_headers = os.getenv("OTEL_EXPORTER_OTLP_TRACES_HEADERS") or os.getenv("OTEL_EXPORTER_OTLP_HEADERS") or ""
+    parsed_headers = parse_env_headers(raw_headers, liberal=True) if raw_headers else {}
+    if headers:
+        parsed_headers.update(headers)
+    def env_setting(name):
+        return os.getenv("OTEL_EXPORTER_OTLP_TRACES_" + name) or os.getenv("OTEL_EXPORTER_OTLP_" + name)
+    exporter_config = {
+        "endpoint": endpoint,
+        "headers": parsed_headers,
+        "certificate_file": env_setting("CERTIFICATE"),
+        "client_key_file": env_setting("CLIENT_KEY"),
+        "client_certificate_file": env_setting("CLIENT_CERTIFICATE"),
+        "timeout": float(env_setting("TIMEOUT")) if env_setting("TIMEOUT") else None,
+        "compression": compression_type(env_setting("COMPRESSION")) if env_setting("COMPRESSION") else None,
+    }
+    return headers, exporter_config
+
+
 def _initialize():
     global _provider, _initialized, _capture_content, _experiment_providers, _exporter_config
     if _initialized:
@@ -76,12 +110,7 @@ def _initialize():
     if not safe_endpoint(endpoint) or (not simple_config and protocol != "http/protobuf"):
         logging.getLogger(__name__).warning("OpenTelemetry disabled: invalid endpoint or protocol")
         return None
-    capture_mode = os.getenv("OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT")
-    if capture_mode is None:
-        capture_mode = os.getenv("OTEL_CAPTURE_CONTENT", "NO_CONTENT")
-    _capture_content = simple_config or capture_mode.upper() in {
-        "SPAN_ONLY", "SPAN_AND_EVENT",
-    }
+    _capture_content = _content_capture_enabled(simple_config)
     try:
         from opentelemetry.sdk.resources import Resource
         from opentelemetry.sdk.trace import TracerProvider, SpanLimits
@@ -99,27 +128,7 @@ def _initialize():
             ),
             shutdown_on_exit=False,
         )
-        # Respect SDK timeout configuration; a slow acknowledgement must not
-        # inherit the former three-second request/flush cutoff.
-        headers = None
-        if simple_config and not (os.getenv("OTEL_EXPORTER_OTLP_TRACES_HEADERS") or os.getenv("OTEL_EXPORTER_OTLP_HEADERS")):
-            headers = {"x-mlflow-experiment-id": "0"}
-        from opentelemetry.util.re import parse_env_headers
-        raw_headers = os.getenv("OTEL_EXPORTER_OTLP_TRACES_HEADERS") or os.getenv("OTEL_EXPORTER_OTLP_HEADERS") or ""
-        parsed_headers = parse_env_headers(raw_headers, liberal=True) if raw_headers else {}
-        if headers:
-            parsed_headers.update(headers)
-        def env_setting(name):
-            return os.getenv("OTEL_EXPORTER_OTLP_TRACES_" + name) or os.getenv("OTEL_EXPORTER_OTLP_" + name)
-        _exporter_config = {
-            "endpoint": endpoint,
-            "headers": parsed_headers,
-            "certificate_file": env_setting("CERTIFICATE"),
-            "client_key_file": env_setting("CLIENT_KEY"),
-            "client_certificate_file": env_setting("CLIENT_CERTIFICATE"),
-            "timeout": float(env_setting("TIMEOUT")) if env_setting("TIMEOUT") else None,
-            "compression": Compression(env_setting("COMPRESSION")) if env_setting("COMPRESSION") else None,
-        }
+        headers, _exporter_config = _read_exporter_config(endpoint, simple_config, Compression)
         _provider.add_span_processor(BatchSpanProcessor(
             OTLPSpanExporter(endpoint=endpoint, headers=headers), max_queue_size=512,
             max_export_batch_size=64, schedule_delay_millis=1000,
