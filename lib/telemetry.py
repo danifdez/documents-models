@@ -339,6 +339,10 @@ def inference_response(current, response, observation=None):
         current.set_attribute("gen_ai.response.finish_reasons", reasons)
     elif not reasons and metadata["finishReason"]:
         current.set_attribute("gen_ai.response.finish_reasons", [metadata["finishReason"]])
+    _set_inference_usage_details(current, response)
+
+
+def _set_inference_usage_details(current, response):
     usage = response.get("usage")
     if not isinstance(usage, dict):
         return
