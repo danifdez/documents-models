@@ -223,6 +223,28 @@ def span(name, carrier=None, attributes=None, kind=None):
             raise
 
 
+def _assignment_span_details(work, ids, step_kind):
+    attrs = {**ids, "execution.step.kind": step_kind}
+    name = "Process step"
+    task_type = work.get("taskType")
+    if isinstance(task_type, str) and re.fullmatch(r"[a-z][a-z0-9._-]{0,79}", task_type):
+        attrs["execution.step.task_type"] = task_type
+        name = task_type
+    span_name = work.get("spanName")
+    if isinstance(span_name, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9 ._-]{0,79}", span_name):
+        name = span_name
+    return name, attrs
+
+
+def _record_assignment_status(current, result):
+    status = result.get("status") if isinstance(result, dict) else None
+    if current is not None and status in ("succeeded", "failed", "cancelled"):
+        current.set_attribute("execution.status", status)
+        if status == "failed":
+            from opentelemetry.trace import Status, StatusCode
+            current.set_status(Status(StatusCode.ERROR))
+
+
 def assignment_context(function):
     """Time worker processing under the context carried by the assignment."""
     @wraps(function)
@@ -246,23 +268,10 @@ def assignment_context(function):
             step_kind = assignment.get("stepKind")
             if step_kind not in ("code", "inference", "service", "tool"):
                 return function(assignment, *args, **kwargs)
-            attrs = {**ids, "execution.step.kind": step_kind}
-            name = "Process step"
-            task_type = work.get("taskType")
-            if isinstance(task_type, str) and re.fullmatch(r"[a-z][a-z0-9._-]{0,79}", task_type):
-                attrs["execution.step.task_type"] = task_type
-                name = task_type
-            span_name = work.get("spanName")
-            if isinstance(span_name, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9 ._-]{0,79}", span_name):
-                name = span_name
+            name, attrs = _assignment_span_details(work, ids, step_kind)
             with span(name, attributes=attrs, kind=SpanKind.CONSUMER) as current:
                 result = function(assignment, *args, **kwargs)
-                status = result.get("status") if isinstance(result, dict) else None
-                if current is not None and status in ("succeeded", "failed", "cancelled"):
-                    current.set_attribute("execution.status", status)
-                    if status == "failed":
-                        from opentelemetry.trace import Status, StatusCode
-                        current.set_status(Status(StatusCode.ERROR))
+                _record_assignment_status(current, result)
                 return result
         finally:
             _execution_ids.reset(ids_token)
