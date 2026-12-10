@@ -280,19 +280,7 @@ def inference_role(role):
         _inference_role.reset(token)
 
 
-@contextmanager
-def inference_span(payload, operation="chat"):
-    if initialize() is None:
-        yield None
-        return
-    from opentelemetry.trace import SpanKind
-
-    attrs = {**(_execution_ids.get() or {}), "gen_ai.operation.name": operation, "gen_ai.provider.name": "llama.cpp"}
-    if role := _inference_role.get():
-        attrs["execution.inference.role"] = role
-    model = payload.get("model")
-    if isinstance(model, str) and re.fullmatch(r"[\w.:-]{1,120}", model, flags=re.ASCII):
-        attrs["gen_ai.request.model"] = model
+def _add_inference_request_attributes(attrs, payload):
     for key, attr in (
         ("temperature", "temperature"), ("top_p", "top_p"), ("top_k", "top_k"),
         ("max_tokens", "max_tokens"), ("n_predict", "max_tokens"),
@@ -310,6 +298,22 @@ def inference_span(payload, operation="chat"):
         output_type = response_format.get("type")
         if output_type in ("text", "json_object", "json_schema"):
             attrs["gen_ai.output.type"] = "text" if output_type == "text" else "json"
+
+
+@contextmanager
+def inference_span(payload, operation="chat"):
+    if initialize() is None:
+        yield None
+        return
+    from opentelemetry.trace import SpanKind
+
+    attrs = {**(_execution_ids.get() or {}), "gen_ai.operation.name": operation, "gen_ai.provider.name": "llama.cpp"}
+    if role := _inference_role.get():
+        attrs["execution.inference.role"] = role
+    model = payload.get("model")
+    if isinstance(model, str) and re.fullmatch(r"[\w.:-]{1,120}", model, flags=re.ASCII):
+        attrs["gen_ai.request.model"] = model
+    _add_inference_request_attributes(attrs, payload)
     with span(f"{operation} {model}" if "gen_ai.request.model" in attrs else operation,
               attributes=attrs, kind=SpanKind.CLIENT) as current:
         yield current
