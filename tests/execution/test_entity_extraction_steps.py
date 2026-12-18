@@ -5,6 +5,7 @@ from common.execution_registry import TASK_HANDLERS
 from lib.execution.step_executor import execute_assignment
 from tasks.entities.entities import (
     _extract_entities,
+    _merge_word_fragments,
     _remove_nested_mentions,
     _text_windows,
     entity_extraction_map,
@@ -13,22 +14,29 @@ from tasks.entities.entities import (
 
 
 class EntityExtractionStepTest(unittest.TestCase):
-    def test_nested_aliases_and_window_fragments_are_removed(self):
+    def test_only_nested_occurrences_are_removed(self):
         entities = [
-            {"word": 'Edwin "Buzz" Aldrin', "entity": "PERSON"},
-            {"word": "Armstrong", "entity": "PERSON"},
-            {"word": "Aldri", "entity": "PERSON"},
-            {"word": "n", "entity": "PERSON"},
-            {"word": "Neil Armstrong", "entity": "PERSON"},
+            {"word": "Buzz Aldrin", "entity": "PERSON", "start": 0, "end": 11},
+            {"word": "Aldri", "entity": "PERSON", "start": 5, "end": 10},
+            {"word": "n", "entity": "PERSON", "start": 10, "end": 11},
+            {"word": "Neil Armstrong", "entity": "PERSON", "start": 16, "end": 30},
+            {"word": "Armstrong", "entity": "PERSON", "start": 31, "end": 40},
         ]
 
         self.assertEqual(
             _remove_nested_mentions(entities),
-            [
-                {"word": 'Edwin "Buzz" Aldrin', "entity": "PERSON"},
-                {"word": "Neil Armstrong", "entity": "PERSON"},
-            ],
+            [entities[0], entities[3], entities[4]],
         )
+
+    def test_merge_same_word_fragments_but_not_separate_entities(self):
+        text = "Amos Frumkin and Anna"
+        result = _merge_word_fragments([
+            {"word": "A", "entity_group": "PER", "start": 0, "end": 1, "score": 0.9},
+            {"word": "mos Frumkin", "entity_group": "PER", "start": 1, "end": 12, "score": 0.9},
+            {"word": "Anna", "entity_group": "PER", "start": 17, "end": 21, "score": 0.8},
+        ], text)
+        self.assertEqual([(item["word"], item["start"], item["end"]) for item in result],
+                         [("Amos Frumkin", 0, 12), ("Anna", 17, 21)])
 
     def test_long_inputs_are_split_into_overlapping_token_windows(self):
         class Tokenizer:
@@ -141,6 +149,16 @@ class EntityExtractionStepTest(unittest.TestCase):
                 ]
             },
         )
+
+    def test_reduce_uses_confidence_across_distinct_occurrences(self):
+        result = entity_extraction_reduce({"partials": [
+            [
+                {"word": "Hospital", "entity": "LOC", "score": 0.95},
+                {"word": "Hospital", "entity": "ORG", "score": 0.8},
+            ],
+            [{"word": "hospital", "entity": "ORG", "score": 0.7}],
+        ]})
+        self.assertEqual(result, {"entities": [{"word": "Hospital", "entity": "ORG"}]})
 
     def test_map_failure_becomes_a_failed_step_result(self):
         assignment = {

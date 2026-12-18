@@ -1,5 +1,7 @@
 """Self-contained steps for the durable entity-extraction workflow."""
 
+import math
+from numbers import Real
 from threading import Lock
 from typing import Any, Dict, List
 
@@ -109,6 +111,53 @@ def _adjust_window_spans(window_result, window_start):
         yield adjusted
 
 
+def _confidence(item: Dict[str, Any]) -> float:
+    value = item.get("score")
+    if (
+        isinstance(value, Real)
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and 0 <= value <= 1
+    ):
+        return float(value)
+    return 0.0
+
+
+def _merge_word_fragments(window_result, content):
+    """Repair consecutive same-label predictions split inside a single word."""
+    merged = []
+    for item in window_result:
+        if not isinstance(item, dict):
+            continue
+        current = dict(item)
+        if merged:
+            previous = merged[-1]
+            boundary = current.get("start")
+            if (
+                isinstance(boundary, int)
+                and 0 < boundary < len(content)
+                and previous.get("end") == boundary
+                and previous.get("entity_group") == current.get("entity_group")
+                and previous.get("entity_group") in _MODEL_LABELS
+                and content[boundary - 1].isalnum()
+                and content[boundary].isalnum()
+                and isinstance(previous.get("start"), int)
+                and isinstance(current.get("end"), int)
+                and previous["start"] < boundary < current["end"] <= len(content)
+            ):
+                left_length = boundary - previous["start"]
+                right_length = current["end"] - boundary
+                previous["score"] = (
+                    _confidence(previous) * left_length
+                    + _confidence(current) * right_length
+                ) / (left_length + right_length)
+                previous["end"] = current["end"]
+                previous["word"] = content[previous["start"]:previous["end"]]
+                continue
+        merged.append(current)
+    return merged
+
+
 def _classify_windows(safe_content, classifier, stride):
     parsed: List[Dict[str, Any]] = []
     with _entity_inference_lock:
@@ -122,7 +171,8 @@ def _classify_windows(safe_content, classifier, stride):
                 raise ValueError(
                     "entity-extraction-map classifier returned an invalid result"
                 )
-            parsed.extend(_adjust_window_spans(window_result, window_start))
+            merged = _merge_word_fragments(window_result, window)
+            parsed.extend(_adjust_window_spans(merged, window_start))
     return parsed
 
 
@@ -139,7 +189,7 @@ def _mention_text(item, content, start, end):
 def _extract_entities(
     content: str,
     config: Dict[str, Any],
-) -> List[Dict[str, str]]:
+) -> List[Dict[str, Any]]:
     safe_content = strip_dense_blobs(content).strip()
     if not safe_content:
         raise ValueError("entity-extraction-map requires non-empty content")
@@ -153,8 +203,8 @@ def _extract_entities(
         str(entity_type).strip().upper()
         for entity_type in config.get("ignored_entity_types", [])
     }
-    result: List[Dict[str, str]] = []
-    seen_spans = set()
+    result: List[Dict[str, Any]] = []
+    seen_spans: Dict[tuple, int] = {}
     for item in parsed:
         model_label = str(
             item.get("entity_group") or item.get("entity") or ""
@@ -168,47 +218,60 @@ def _extract_entities(
         word = _mention_text(item, safe_content, start, end)
         if not word:
             continue
-        span_key = (start, end, entity)
-        has_offsets = isinstance(start, int) and isinstance(end, int)
-        if has_offsets and span_key in seen_spans:
-            continue
-        if has_offsets:
-            seen_spans.add(span_key)
-        result.append({"word": word, "entity": entity})
+        candidate: Dict[str, Any] = {"word": word, "entity": entity}
+        if "score" in item:
+            candidate["score"] = _confidence(item)
+        if isinstance(start, int) and isinstance(end, int) and 0 <= start < end <= len(safe_content):
+            candidate.update(start=start, end=end)
+            span_key = (start, end)
+            if span_key in seen_spans:
+                index = seen_spans[span_key]
+                if _confidence(candidate) > _confidence(result[index]):
+                    result[index] = candidate
+                continue
+            seen_spans[span_key] = len(result)
+        result.append(candidate)
     max_entities = int(config.get("max_entities", 200))
-    return _remove_nested_mentions(result)[:max_entities]
+    return [
+        {key: value for key, value in entry.items() if key not in ("start", "end")}
+        for entry in _remove_nested_mentions(result)[:max_entities]
+    ]
 
 
 def _remove_nested_mentions(
-    entities: List[Dict[str, str]],
-) -> List[Dict[str, str]]:
-    result: List[Dict[str, str]] = []
-    folded = [entry["word"].casefold() for entry in entities]
-    for index, entry in enumerate(entities):
-        word = folded[index]
-        if len(word) <= 1:
-            continue
-        if any(
+    entities: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Remove partial predictions contained in the same source occurrence."""
+    result = []
+    for entry in entities:
+        start, end = entry.get("start"), entry.get("end")
+        if isinstance(start, int) and isinstance(end, int) and any(
             entry["entity"] == other["entity"]
-            and len(word) < len(folded[other_index])
-            and word in folded[other_index]
-            for other_index, other in enumerate(entities)
+            and isinstance(other_start := other.get("start"), int)
+            and isinstance(other_end := other.get("end"), int)
+            and other_start <= start < end <= other_end
+            and (other_start < start or end < other_end)
+            for other in entities
         ):
             continue
         result.append(entry)
     return result
 
 
-def _dedupe(entities: List[Dict[str, str]]) -> List[Dict[str, str]]:
-    seen = set()
-    result: List[Dict[str, str]] = []
+def _dedupe(entities: List[Dict[str, Any]]) -> List[Dict[str, str]]:
+    """Choose the label supported by the most confidence across occurrences."""
+    names: Dict[str, str] = {}
+    evidence: Dict[str, Dict[str, float]] = {}
     for entry in entities:
         key = entry["word"].casefold()
-        if key in seen:
-            continue
-        seen.add(key)
-        result.append(entry)
-    return result
+        names.setdefault(key, entry["word"])
+        labels = evidence.setdefault(key, {})
+        label = entry["entity"]
+        labels[label] = labels.get(label, 0.0) + _confidence(entry)
+    return [
+        {"word": names[key], "entity": max(labels, key=lambda label: labels[label])}
+        for key, labels in evidence.items()
+    ]
 
 
 @execution_handler("entity-extraction-map")
@@ -230,7 +293,7 @@ def entity_extraction_reduce(payload: Dict[str, Any]) -> Dict[str, Any]:
     if not isinstance(partials, list) or not partials:
         raise ValueError("entity-extraction-reduce requires partials")
 
-    entities: List[Dict[str, str]] = []
+    entities: List[Dict[str, Any]] = []
     for partial in partials:
         if not isinstance(partial, list):
             raise ValueError("entity-extraction-reduce partials must be arrays")
@@ -242,7 +305,9 @@ def entity_extraction_reduce(payload: Dict[str, Any]) -> Dict[str, Any]:
                 or entry.get("entity") not in _ALLOWED_LABELS
             ):
                 raise ValueError("entity-extraction-reduce received an invalid entity")
-            entities.append(
-                {"word": entry["word"].strip(), "entity": entry["entity"]}
-            )
+            entities.append({
+                "word": entry["word"].strip(),
+                "entity": entry["entity"],
+                "score": _confidence(entry),
+            })
     return {"entities": _dedupe(entities)}
