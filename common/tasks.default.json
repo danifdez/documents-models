@@ -88,7 +88,7 @@
   "summarize-map": {
     "enabled": true,
     "type": "llm",
-    "model": "Qwen3.8-27B-Q4_K_M.gguf",
+    "model": "Qwen3-8B-Q5_K_M.gguf",
     "capabilities": ["llm"],
     "output_word_limit_floor": 80,
     "output_word_limit_ceiling": 220,
@@ -105,7 +105,7 @@
   "summarize-compose": {
     "enabled": true,
     "type": "llm",
-    "model": "Qwen3.8-27B-Q4_K_M.gguf",
+    "model": "Qwen3-8B-Q5_K_M.gguf",
     "capabilities": ["llm"],
     "input_max_sections": 16,
     "input_max_chars": 20000,
