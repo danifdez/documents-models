@@ -18,21 +18,13 @@ Translation uses a separate model for each language pair. If the requested pair 
 
 ## Entity extraction
 
-Entity extraction identifies these categories:
+Entity extraction uses a multilingual XLM-RoBERTa token classifier to identify these categories:
 
 | Category | Includes |
 |---|---|
-| Person | Real or fictional people. |
-| National, religious, or political group | Nationalities and named groups. |
-| Facility | Buildings, airports, roads, bridges, and similar places. |
-| Organization | Companies, agencies, institutions, and other organizations. |
-| Geopolitical place | Countries, cities, and states. |
-| Location | Geographic locations such as mountain ranges or bodies of water. |
-| Product | Named objects, vehicles, foods, and similar products. |
-| Event | Named battles, storms, wars, sporting events, and similar events. |
-| Work of art | Titles of books, songs, and other works. |
-| Law | Named legal documents. |
-| Language | Named languages. |
+| Person | Named people. |
+| Organization | Named companies, agencies, and institutions. |
+| Location | Named countries, cities, and other geographic locations. |
 
 Large documents are processed in sections. Duplicate names are merged without regard to capitalization while preserving the first appearance. Results remain pending until a user reviews and confirms them in Documents.
 

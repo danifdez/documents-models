@@ -34,7 +34,6 @@ _TASK_DIR_MAP = {
     "key-point-map": "key_points",
     "key-point-reduce": "key_points",
     "detect-language": "detect_language",
-    "entity-extraction-map": "entities",
     "keywords-map": "keywords",
     "date-extraction-map": "dates",
     "document-extraction": "extraction",

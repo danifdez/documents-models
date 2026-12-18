@@ -21,7 +21,7 @@ compatible steps.
 - **Language detection** — Identifies the language of a document or text sample.
 - **Summarization** — Generates concise summaries with cross-lingual support (source and target language can differ).
 - **Translation** — Translates text between language pairs using Helsinki-NLP OPUS models.
-- **Entity extraction** — Detects people, organizations, locations and other named entities using the local Qwen LLM (multilingual, GBNF-constrained JSON output), extracting entities in the document's original language.
+- **Entity extraction** — Detects named people, organizations and locations in the original document text using the local multilingual XLM-RoBERTa token classifier.
 - **Keyword extraction** — Extracts the most relevant keywords and topic phrases from a document.
 - **Key point extraction** — Produces a short list of key takeaways from long documents.
 - **Dataset statistics** — Computes descriptive statistics (mean, std, top values, etc.) for structured datasets.

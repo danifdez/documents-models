@@ -1,6 +1,6 @@
 # Extract entities
 
-Entity extraction finds named people, organizations, places, groups, facilities, products, events, works of art, laws, and languages in document content.
+Entity extraction finds named people, organizations and locations in document content using the multilingual `Davlan/xlm-roberta-base-ner-hrl` token classifier. The model revision is pinned in the task configuration.
 
 ## Large documents
 
@@ -10,20 +10,10 @@ Duplicate names are merged without regard to capitalization while preserving the
 
 ## Result
 
-Each candidate includes the text that was found and its proposed category. Documents recognizes:
+Each candidate includes the original text that was found and its proposed category:
 
-- person;
-- organization;
-- country, city, or state;
-- other location;
-- nationality, religious group, or political group;
-- named event;
-- facility;
-- product;
-- work of art;
-- language;
-- law.
-
-Most proper-name categories require capitalization to reduce false positives. National, religious, or political groups and languages can remain lowercase for multilingual compatibility.
+- person (`PERSON`);
+- organization (`ORG`);
+- location (`LOC`).
 
 Results appear as pending candidates so a user can correct, discard, merge, or confirm them before they become confirmed project entities.
