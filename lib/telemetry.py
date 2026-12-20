@@ -310,21 +310,21 @@ def _add_inference_request_attributes(attrs, payload):
 
 
 @contextmanager
-def inference_span(payload, operation="chat"):
+def inference_span(payload, operation="chat", *, provider="llama.cpp", local=False):
     if initialize() is None:
         yield None
         return
     from opentelemetry.trace import SpanKind
 
-    attrs = {**(_execution_ids.get() or {}), "gen_ai.operation.name": operation, "gen_ai.provider.name": "llama.cpp"}
+    attrs = {**(_execution_ids.get() or {}), "gen_ai.operation.name": operation, "gen_ai.provider.name": provider}
     if role := _inference_role.get():
         attrs["execution.inference.role"] = role
     model = payload.get("model")
-    if isinstance(model, str) and re.fullmatch(r"[\w.:-]{1,120}", model, flags=re.ASCII):
+    if isinstance(model, str) and re.fullmatch(r"[\w./:-]{1,160}", model, flags=re.ASCII):
         attrs["gen_ai.request.model"] = model
     _add_inference_request_attributes(attrs, payload)
     with span(f"{operation} {model}" if "gen_ai.request.model" in attrs else operation,
-              attributes=attrs, kind=SpanKind.CLIENT) as current:
+              attributes=attrs, kind=SpanKind.INTERNAL if local else SpanKind.CLIENT) as current:
         yield current
 
 
@@ -446,6 +446,7 @@ def captures_inference_content(current):
 
 def capture_output_messages(current, text):
     if current is not None and _capture_content and text:
+        texts = [text] if isinstance(text, str) else text
         _set_messages(current, "gen_ai.output.messages", _text_messages([
-            {"role": "assistant", "content": text},
+            {"role": "assistant", "content": value} for value in texts
         ]))

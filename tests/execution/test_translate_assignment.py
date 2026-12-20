@@ -1,3 +1,4 @@
+import os
 import unittest
 from unittest.mock import patch
 
@@ -14,6 +15,14 @@ class TranslateAssignmentTest(unittest.TestCase):
             "stepKind": step_kind,
             "work": {"taskType": task_type, "payload": payload},
         }
+
+    @patch.dict(os.environ, {"MODELS_PRELOAD_TRANSLATION": "en,es"})
+    @patch("tasks.translate.translate._get_translation_pipeline")
+    def test_preloads_the_requested_language_pair(self, get_pipeline):
+        from utils.task_dispatch import preload_task_models
+
+        preload_task_models(["translate-map"])
+        get_pipeline.assert_called_once_with("en", "es")
 
     @patch("tasks.translate.translate._get_translation_pipeline")
     def test_map_executes_one_bounded_translation_batch(self, get_pipeline):

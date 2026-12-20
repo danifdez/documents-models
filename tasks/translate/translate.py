@@ -1,7 +1,9 @@
+import os
 from threading import Lock
 from typing import Any, Dict, List
 
 from common.execution_registry import execution_handler
+from lib import telemetry
 from utils.device import get_device
 
 
@@ -27,12 +29,21 @@ def _get_translation_pipeline(source: str, target: str):
                 model = AutoModelForSeq2SeqLM.from_pretrained(model_name).to(device)
 
                 def translate(texts):
-                    tokens = tokenizer(texts, padding=True, return_tensors="pt")
-                    output = model.generate(**tokens.to(device))
-                    return [
-                        {"translation_text": text}
-                        for text in tokenizer.batch_decode(output, skip_special_tokens=True)
-                    ]
+                    with telemetry.inference_span(
+                        {"model": model_name}, "translate", provider="huggingface", local=True,
+                    ) as current:
+                        telemetry.capture_input_messages(current, {"messages": [
+                            {"role": "user", "content": text} for text in texts
+                        ]})
+                        tokens = tokenizer(texts, padding=True, return_tensors="pt")
+                        output = model.generate(**tokens.to(device))
+                        translated = tokenizer.batch_decode(output, skip_special_tokens=True)
+                        if current is not None:
+                            current.set_attribute("gen_ai.response.model", model_name)
+                            current.set_attribute("gen_ai.usage.input_tokens", int(tokens["attention_mask"].sum().item()))
+                            current.set_attribute("gen_ai.usage.output_tokens", int(output.ne(tokenizer.pad_token_id).sum().item()))
+                        telemetry.capture_output_messages(current, translated)
+                        return [{"translation_text": text} for text in translated]
 
                 _translation_pipelines[key] = translate
     return _translation_pipelines[key]
@@ -61,7 +72,14 @@ def _translate_units(source, target, normalized):
     return translated
 
 
-@execution_handler("translate-map")
+def _preload_translation():
+    source, separator, target = os.environ.get("MODELS_PRELOAD_TRANSLATION", "").partition(",")
+    if not separator or not source or not target or source == target:
+        raise ValueError("MODELS_PRELOAD_TRANSLATION requires a source and target language")
+    _get_translation_pipeline(source, target)
+
+
+@execution_handler("translate-map", preload=_preload_translation)
 def translate_map(payload: Dict[str, Any]) -> Dict[str, Any]:
     if not isinstance(payload, dict):
         raise ValueError("Translation map payload must be an object")

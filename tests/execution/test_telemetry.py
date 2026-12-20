@@ -86,6 +86,30 @@ class TelemetryBoundaryTest(unittest.TestCase):
         self.assertEqual(inference.parent.span_id, worker.context.span_id)
         self.assertEqual(worker.context.trace_id, code.context.trace_id)
 
+    def test_local_inference_records_model_and_content_for_non_chat_operations(self):
+        for configured in (False, True):
+            with patch.object(telemetry, "_capture_content", configured):
+                with telemetry.inference_span(
+                    {"model": "Helsinki-NLP/opus-mt-en-es"}, "translate",
+                    provider="huggingface", local=True,
+                ) as current:
+                    telemetry.capture_input_messages(current, {"messages": [
+                        {"role": "user", "content": "Hello"},
+                        {"role": "user", "content": "Goodbye"},
+                    ]})
+                    telemetry.capture_output_messages(current, ["Hola", "Adiós"])
+            span = self.exporter.get_finished_spans()[-1]
+            self.assertEqual(span.kind.name, "INTERNAL")
+            self.assertEqual(span.attributes["gen_ai.operation.name"], "translate")
+            self.assertEqual(span.attributes["gen_ai.request.model"], "Helsinki-NLP/opus-mt-en-es")
+            self.assertEqual(span.attributes["gen_ai.provider.name"], "huggingface")
+            if configured:
+                self.assertEqual(len(json.loads(span.attributes["gen_ai.input.messages"])), 2)
+                self.assertEqual(json.loads(span.attributes["gen_ai.output.messages"])[1]["parts"][0]["content"], "Adiós")
+            else:
+                self.assertNotIn("gen_ai.input.messages", span.attributes)
+                self.assertNotIn("gen_ai.output.messages", span.attributes)
+
     def test_genai_messages_require_export_configuration(self):
         @telemetry.trace_post
         def post(_url, _payload, stream=False):
