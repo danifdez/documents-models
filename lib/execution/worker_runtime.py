@@ -49,6 +49,7 @@ class WorkerRuntime:
         runner: AssignmentRunner | None = None,
         handler_pool: HandlerProcessPool | None = None,
         control_poll_interval_seconds: float = CONTROL_POLL_INTERVAL_SECONDS,
+        handler_initializer: Callable[[], None] | None = None,
     ) -> None:
         self.client = client
         self.outbox = outbox
@@ -59,7 +60,7 @@ class WorkerRuntime:
         self.handler_pool = None
         if runner is None:
             self.handler_pool = handler_pool or HandlerProcessPool(
-                maximum_concurrency
+                maximum_concurrency, initializer=handler_initializer,
             )
 
             def preemptible_runner(

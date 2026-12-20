@@ -44,11 +44,13 @@ class HandlerProcessPool:
         self,
         size: int,
         executor: HandlerExecutor = execute_assignment,
+        initializer: Callable[[], None] | None = None,
     ) -> None:
         if size < 1:
             raise ValueError("Handler process pool size must be positive")
         self._context = multiprocessing.get_context("spawn")
         self._executor = executor
+        self._initializer = initializer
         self._available: queue.Queue[_HandlerSlot] = queue.Queue(size)
         self._slots: list[_HandlerSlot] = []
         self._lock = threading.Lock()
@@ -100,7 +102,7 @@ class HandlerProcessPool:
                     assignment,
                     cancellation,
                 )
-            except (HandlerProcessFailed, HandlerPreempted):
+            except RuntimeError:
                 released = True
                 raise
             self._available.put(slot)
@@ -108,8 +110,8 @@ class HandlerProcessPool:
             return result, output_artifacts
         except (EOFError, OSError) as error:
             if not released:
-                self._replace(slot)
                 released = True
+                self._replace(slot)
             raise HandlerProcessFailed(
                 "Handler process communication failed"
             ) from error
@@ -218,7 +220,11 @@ class HandlerProcessPool:
                 self._slots.remove(slot)
             if self._closed:
                 return
-            replacement = self._spawn_slot()
+            try:
+                replacement = self._spawn_slot()
+            except Exception as error:
+                # A pool with a missing slot cannot continue accepting work.
+                raise RuntimeError("Could not prepare replacement handler process") from error
             self._slots.append(replacement)
         self._available.put(replacement)
 
@@ -226,20 +232,46 @@ class HandlerProcessPool:
         parent, child = self._context.Pipe(duplex=True)
         process = self._context.Process(
             target=_handler_slot_main,
-            args=(child, self._executor),
+            args=(child, self._executor, self._initializer),
             name="models-handler",
         )
-        process.start()
-        child.close()
-        return _HandlerSlot(process=process, connection=parent)
+        try:
+            process.start()
+            child.close()
+            while not parent.poll(PROCESS_POLL_SECONDS):
+                if not process.is_alive():
+                    raise HandlerProcessFailed("Handler process exited during initialization")
+            try:
+                response = parent.recv()
+            except EOFError as error:
+                raise HandlerProcessFailed("Handler process exited during initialization") from error
+            if not isinstance(response, dict) or response.get("kind") != "ready":
+                detail = response.get("message") if isinstance(response, dict) else None
+                raise HandlerProcessFailed(f"Handler process initialization failed: {detail or 'invalid response'}")
+            return _HandlerSlot(process=process, connection=parent)
+        except BaseException:
+            if process.pid is not None:
+                _stop_process(process)
+            parent.close()
+            raise
+        finally:
+            child.close()
 
 
 def _handler_slot_main(
     connection: Connection,
     executor: HandlerExecutor,
+    initializer: Callable[[], None] | None,
 ) -> None:
     _isolate_process_tree()
     try:
+        try:
+            if initializer is not None:
+                initializer()
+        except Exception as error:
+            connection.send({"kind": "initialization_failed", "message": str(error)})
+            return
+        connection.send({"kind": "ready"})
         while True:
             command = connection.recv()
             if command.get("kind") == "shutdown":
@@ -315,9 +347,8 @@ def _terminate_process_tree(process: BaseProcess, force: bool) -> None:
                 signal.SIGKILL if force else signal.SIGTERM,
             )
             return
-        except ProcessLookupError:
-            return
         except OSError:
+            # The child may not have isolated its process group yet.
             pass
     elif os.name == "nt":
         try:

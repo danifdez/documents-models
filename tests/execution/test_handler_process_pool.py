@@ -16,6 +16,16 @@ from lib.execution.handler_process_pool import (
 )
 
 _PROCESS_EXECUTIONS = 0
+_PROCESS_INITIALIZATIONS = 0
+
+
+def _initialize_process():
+    global _PROCESS_INITIALIZATIONS
+    _PROCESS_INITIALIZATIONS += 1
+
+
+def _fail_initialization():
+    raise RuntimeError("could not load test model")
 
 
 def _process_executor(
@@ -76,6 +86,7 @@ def _process_executor(
     return {
         "pid": os.getpid(),
         "executionCount": _PROCESS_EXECUTIONS,
+        "initializationCount": _PROCESS_INITIALIZATIONS,
         "artifact": artifacts.get("source", b"").decode("utf-8"),
     }
 
@@ -99,6 +110,15 @@ class HandlerProcessPoolTest(unittest.TestCase):
             stderr=subprocess.DEVNULL,
             timeout=1.0,
         )
+
+    def test_terminates_a_child_that_has_not_isolated_its_process_group(self):
+        process = Mock(pid=321)
+        process.is_alive.return_value = True
+        with patch("lib.execution.handler_process_pool.os.name", "posix"), patch(
+            "lib.execution.handler_process_pool.os.killpg", side_effect=ProcessLookupError,
+        ):
+            _terminate_process_tree(process, force=False)
+        process.terminate.assert_called_once_with()
 
     def test_executes_a_registered_handler_in_the_isolated_process(self):
         pool = HandlerProcessPool(1)
@@ -151,6 +171,23 @@ class HandlerProcessPoolTest(unittest.TestCase):
             self.assertEqual(second["artifact"], "second")
         finally:
             pool.close()
+
+    def test_initializes_once_in_the_same_process_that_executes_assignments(self):
+        pool = HandlerProcessPool(1, executor=_process_executor, initializer=_initialize_process)
+        try:
+            first, _ = pool.execute({}, {}, threading.Event())
+            second, _ = pool.execute({}, {}, threading.Event())
+            self.assertEqual(first["pid"], second["pid"])
+            self.assertNotEqual(first["pid"], os.getpid())
+            self.assertEqual(first["initializationCount"], 1)
+            self.assertEqual(second["initializationCount"], 1)
+            self.assertEqual(_PROCESS_INITIALIZATIONS, 0)
+        finally:
+            pool.close()
+
+    def test_failed_initialization_prevents_the_pool_from_becoming_available(self):
+        with self.assertRaisesRegex(HandlerProcessFailed, "could not load test model"):
+            HandlerProcessPool(1, executor=_process_executor, initializer=_fail_initialization)
 
     def test_removes_the_handler_temporary_directory_after_success(self):
         pool = HandlerProcessPool(1, executor=_process_executor)
@@ -380,7 +417,7 @@ class HandlerProcessPoolTest(unittest.TestCase):
                 pool.close()
 
     def test_replaces_a_handler_process_that_crashes(self):
-        pool = HandlerProcessPool(1, executor=_process_executor)
+        pool = HandlerProcessPool(1, executor=_process_executor, initializer=_initialize_process)
         try:
             cancellation = threading.Event()
             with self.assertRaises(HandlerProcessFailed):
@@ -392,6 +429,7 @@ class HandlerProcessPoolTest(unittest.TestCase):
                 threading.Event(),
             )
             self.assertEqual(recovered["executionCount"], 1)
+            self.assertEqual(recovered["initializationCount"], 1)
         finally:
             pool.close()
 

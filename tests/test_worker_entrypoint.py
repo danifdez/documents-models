@@ -100,7 +100,9 @@ class WorkerLoopTests(unittest.TestCase):
             executions.main()
 
         make_outbox.assert_called_once_with("/example/outbox")
-        make_runtime.assert_called_once_with(client, outbox, executions.MAXIMUM_CONCURRENCY, 30_000)
+        make_runtime.assert_called_once_with(
+            client, outbox, executions.MAXIMUM_CONCURRENCY, 30_000, handler_initializer=None,
+        )
         client.reset_credential.assert_called_once_with()
         client.heartbeat.assert_called_once_with(["sample"], executions.STEP_KINDS, executions.MAXIMUM_CONCURRENCY, metadata)
         self.assertEqual(client.claim.call_args_list, [call(["sample"], executions.STEP_KINDS, 30_000, 1_000)] * 3)
@@ -109,6 +111,32 @@ class WorkerLoopTests(unittest.TestCase):
         self.assertEqual(set(signal_handlers), {signal.SIGINT, signal.SIGTERM})
         self.assertTrue(any("re-enrolling" in message for message in logs.output))
         self.assertTrue(any("offline" in message for message in logs.output))
+
+    def test_initializes_handlers_before_registering_the_worker(self):
+        runtime = Mock()
+        client = Mock()
+        with (
+            patch.dict(os.environ, {"MODELS_PRELOAD_TASKS": "translate-map,entity-extraction-map"}),
+            patch("utils.task_dispatch.preload_task_models") as preload,
+            patch.object(executions, "ExecutionProtocolClient", return_value=client),
+            patch.object(executions, "WorkerRuntime", return_value=runtime) as make_runtime,
+            patch.object(executions, "ResultOutbox"),
+            patch.object(executions, "worker_data_dir"),
+            patch.object(executions, "log_hardware_summary"),
+            patch.object(executions, "signal", Mock(SIGINT=signal.SIGINT, SIGTERM=signal.SIGTERM)),
+        ):
+            def register(*_args):
+                initializer = make_runtime.call_args.kwargs["handler_initializer"]
+                self.assertIs(initializer.func, preload)
+                self.assertEqual(initializer.args, (["translate-map", "entity-extraction-map"],))
+                preload.assert_not_called()
+                raise RuntimeError("registration stopped")
+
+            client.ensure_registered.side_effect = register
+            with self.assertRaisesRegex(RuntimeError, "registration stopped"):
+                executions.main()
+
+        runtime.close.assert_called_once_with()
 
     def test_defers_claiming_until_a_slot_is_available_and_cleans_up_on_failure(self):
         runtime = Mock(available_slots=0, active_attempt_ids={"current"})
