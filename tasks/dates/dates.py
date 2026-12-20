@@ -19,7 +19,7 @@ _RANGE_SEPARATORS_RE = re.compile(
     r"\s+[-–—]\s+",
     re.IGNORECASE,
 )
-_YEAR_RE = re.compile(r"\b[12](?a:\d{3})\b")
+_YEAR_RE = re.compile(r"(?<!\d[.,])\b[12][0-9]{3}\b(?![.,]\d)")
 _MONTH_NAME_RE = re.compile(
     r"\b(jan(uary)?|feb(ruary)?|mar(ch)?|apr(il)?|may|jun(e)?|jul(y)?|"
     r"aug(ust)?|sep(tember)?|oct(ober)?|nov(ember)?|dec(ember)?|"
@@ -66,6 +66,11 @@ _TIME_UNIT_RE = re.compile(
     r"minuten?|jahrzehnte?n?)\b|\b(jours?|semaines?|mois|ann[eé]es?|"
     r"heures?|minutes?|d[eé]cennies?|si[eè]cles?)\b|\b(giorni?|settimane?|"
     r"mesi|anni?|ore|ora|minuti?|decenni?|secoli?)\b",
+    re.IGNORECASE,
+)
+_ABSOLUTE_PREFIX_RE = re.compile(
+    r"^(?:(?:in|on|at|the|since|from|en|el|la|desde|de|le|du|au|"
+    r"depuis|am|im|den|dem|vom|seit|il|lo|nel|nella|dal|dalla)\s+)+",
     re.IGNORECASE,
 )
 _DECORATION = "_*`~@#"
@@ -130,7 +135,10 @@ def _classify(expression: str) -> Optional[str]:
         return "absolute"
     if _STANDALONE_RELATIVE_RE.search(expression):
         return "relative"
-    if _RELATIVE_MARKER_RE.search(expression) and _TIME_UNIT_RE.search(expression):
+    if _TIME_UNIT_RE.search(expression) and any(
+        marker.start() == 0 or marker.end() == len(expression)
+        for marker in _RELATIVE_MARKER_RE.finditer(expression)
+    ):
         return "relative"
     return None
 
@@ -225,13 +233,16 @@ def _extract_dates(
             continue
         end = start + len(raw)
         cursor = end
+        kind = _classify(raw)
+        if kind is None:
+            continue
+        if kind == "absolute" and (prefix := _ABSOLUTE_PREFIX_RE.match(raw)):
+            start += prefix.end()
+            raw = raw[prefix.end():]
         span = (start, end, raw.casefold())
         if span in seen_spans:
             continue
         seen_spans.add(span)
-        kind = _classify(raw)
-        if kind is None:
-            continue
 
         relative = kind == "relative"
         entry: Dict[str, Any] = {

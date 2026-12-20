@@ -55,6 +55,36 @@ class DateExtractionStepTest(unittest.TestCase):
 
     @patch("tasks.dates.dates.get_llm_params", return_value={})
     @patch("tasks.dates.dates.get_llm_service")
+    def test_map_rejects_non_date_numbers_and_time_periods(
+        self, get_llm_service, _get_llm_params
+    ):
+        llm = Mock()
+        llm.chat.return_value = json.dumps([
+            "2024.25", "the strongest growth in six months", "in three days",
+            "on 15.07.2022", "in 2001",
+        ])
+        get_llm_service.return_value = llm
+        content = (
+            "The value was 2024.25, the strongest growth in six months. "
+            "The next report is due in three days. "
+            "The previous report appeared on 15.07.2022. The series began in 2001."
+        )
+
+        result = date_extraction_map({"content": content, "language": "en"})
+        dates = result["dates"]
+        self.assertEqual([entry["rawExpression"] for entry in dates], [
+            "in three days", "15.07.2022", "2001",
+        ])
+        self.assertEqual(dates[0]["unresolvedReason"], "missing_anchor")
+        self.assertEqual(dates[1]["date"], "2022-07-15")
+        self.assertEqual(dates[1]["precision"], "day")
+        self.assertEqual(dates[2]["precision"], "year")
+        self.assertEqual(dates[2]["date"][:4], "2001")
+        for entry in dates:
+            self.assertEqual(entry["charOffset"], content.index(entry["rawExpression"]))
+
+    @patch("tasks.dates.dates.get_llm_params", return_value={})
+    @patch("tasks.dates.dates.get_llm_service")
     def test_map_keeps_a_missing_anchor_explicit(
         self, get_llm_service, _get_llm_params
     ):
@@ -88,6 +118,7 @@ class DateExtractionStepTest(unittest.TestCase):
             }
         )
 
+        self.assertEqual(result["dates"][0]["rawExpression"], "20 luglio 1969")
         self.assertEqual(result["dates"][0]["date"], "1969-07-20")
         self.assertEqual(result["dates"][0]["precision"], "day")
         self.assertIsNone(result["dates"][0]["unresolvedReason"])
