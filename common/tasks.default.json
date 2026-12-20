@@ -125,7 +125,7 @@
   "translate-map": {
     "enabled": true,
     "type": "translation",
-    "model_prefix": "Helsinki-NLP/opus-mt",
+    "model_prefix": "Helsinki-NLP/opus-mt-tc-big",
     "capabilities": []
   },
   "translate-reduce": {
