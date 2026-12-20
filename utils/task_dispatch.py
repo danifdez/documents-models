@@ -87,7 +87,7 @@ def ensure_task_handler(task_type: str) -> bool:
 
 
 def preload_task_models(task_types: list[str]) -> None:
-    """Initialize models in the worker process before accepting assignments."""
+    """Initialize models in the handler process before it accepts assignments."""
     for task_type in dict.fromkeys(task_types):
         if not ensure_task_handler(task_type) or task_type not in MODEL_PRELOADERS:
             raise ValueError(f"No model preloader registered for {task_type}")

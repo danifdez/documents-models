@@ -6,6 +6,7 @@ import signal
 import subprocess
 import sys
 import time
+from functools import partial
 
 if __name__ == "__main__":
     multiprocessing.freeze_support()
@@ -161,38 +162,46 @@ def _metadata() -> dict:
 
 def main() -> None:
     log_hardware_summary()
-    preload_types = os.environ.get("MODELS_PRELOAD_TASKS", "").split(",")
-    if preload_types := [name.strip() for name in preload_types if name.strip()]:
-        from utils.task_dispatch import preload_task_models
+    from utils.task_dispatch import preload_task_models
 
-        preload_task_models(preload_types)
-        logger.info("Worker models preloaded: %s", ", ".join(preload_types))
+    preload_types = [
+        name.strip() for name in os.environ.get("MODELS_PRELOAD_TASKS", "").split(",")
+        if name.strip()
+    ]
+    initializer = partial(preload_task_models, preload_types) if preload_types else None
     client = ExecutionProtocolClient()
-    client.ensure_registered(
-        CAPABILITIES, STEP_KINDS, MAXIMUM_CONCURRENCY, _metadata()
-    )
-    logger.info(
-        "Worker registered through Backend: %s (%s)", WORKER_NAME, WORKER_ID
-    )
-
     stopping = False
+    runtime = None
 
     def shutdown(_signal, _frame):
         nonlocal stopping
         stopping = True
+        if runtime is None:
+            raise KeyboardInterrupt
 
     signal.signal(signal.SIGTERM, shutdown)
     signal.signal(signal.SIGINT, shutdown)
     next_heartbeat = 0.0
     outbox = ResultOutbox(worker_data_dir())
-    runtime = WorkerRuntime(
-        client,
-        outbox,
-        MAXIMUM_CONCURRENCY,
-        LEASE_DURATION_MS,
-    )
 
     try:
+        runtime = WorkerRuntime(
+            client,
+            outbox,
+            MAXIMUM_CONCURRENCY,
+            LEASE_DURATION_MS,
+            handler_initializer=initializer,
+        )
+        if stopping:
+            return
+        if preload_types:
+            logger.info("Handler models preloaded: %s", ", ".join(preload_types))
+        client.ensure_registered(
+            CAPABILITIES, STEP_KINDS, MAXIMUM_CONCURRENCY, _metadata()
+        )
+        logger.info(
+            "Worker registered through Backend: %s (%s)", WORKER_NAME, WORKER_ID
+        )
         while not stopping:
             try:
                 runtime.collect_completed()
@@ -250,8 +259,11 @@ def main() -> None:
             except ProtocolTransportError as error:
                 logger.warning("Protocol unavailable: %s", error)
             time.sleep(PROTOCOL_RETRY_BACKOFF_SECONDS)
+    except KeyboardInterrupt:
+        pass
     finally:
-        runtime.close()
+        if runtime is not None:
+            runtime.close()
 
 
 if __name__ == "__main__":
