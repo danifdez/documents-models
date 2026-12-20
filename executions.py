@@ -161,6 +161,12 @@ def _metadata() -> dict:
 
 def main() -> None:
     log_hardware_summary()
+    preload_types = os.environ.get("MODELS_PRELOAD_TASKS", "").split(",")
+    if preload_types := [name.strip() for name in preload_types if name.strip()]:
+        from utils.task_dispatch import preload_task_models
+
+        preload_task_models(preload_types)
+        logger.info("Worker models preloaded: %s", ", ".join(preload_types))
     client = ExecutionProtocolClient()
     client.ensure_registered(
         CAPABILITIES, STEP_KINDS, MAXIMUM_CONCURRENCY, _metadata()

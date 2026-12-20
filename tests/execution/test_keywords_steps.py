@@ -32,7 +32,7 @@ class KeywordsStepTest(unittest.TestCase):
             {
                 "partials": [
                     ["Durable workflows", "PostgreSQL", "Durable workflows"],
-                    ["postgresql", "execution evidence"],
+                    ["postgresql", "execution evidence", "a complete multiword phrase"],
                     ["PostgreSQL", "retries"],
                 ],
                 "final": True,
@@ -48,6 +48,7 @@ class KeywordsStepTest(unittest.TestCase):
                     "PostgreSQL",
                     "Durable workflows",
                     "execution evidence",
+                    "a complete multiword phrase",
                     "retries",
                 ]
             },

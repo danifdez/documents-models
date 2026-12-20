@@ -20,18 +20,14 @@ def split_and_clean(generated: str) -> List[str]:
     return cleaned
 
 
-def _truncate_words(item: str, max_words: int) -> str:
-    return " ".join(item.split()[:max_words]).strip()
-
-
 def _candidate_statistics(
-    candidate_lists: List[List[str]], leaf_start: int, max_words: int
+    candidate_lists: List[List[str]], leaf_start: int
 ) -> List[Dict[str, Any]]:
     statistics: Dict[str, Dict[str, Any]] = {}
     for partial_index, candidates in enumerate(candidate_lists):
         chunk_seen = set()
         for candidate_index, raw in enumerate(candidates):
-            item = _truncate_words(raw, max_words)
+            item = raw.strip()
             if not item:
                 continue
             key = item.casefold()
@@ -50,12 +46,12 @@ def _candidate_statistics(
 
 
 def _merge_statistics(
-    partials: List[List[Dict[str, Any]]], max_words: int
+    partials: List[List[Dict[str, Any]]]
 ) -> List[Dict[str, Any]]:
     merged: Dict[str, Dict[str, Any]] = {}
     for partial in partials:
         for raw in partial:
-            statistic = _validate_statistic(raw, max_words)
+            statistic = _validate_statistic(raw)
             key = statistic["value"].casefold()
             if key not in merged:
                 merged[key] = statistic
@@ -78,7 +74,7 @@ def _merge_statistics(
     return list(merged.values())
 
 
-def _validate_statistic(raw: Any, max_words: int) -> Dict[str, Any]:
+def _validate_statistic(raw: Any) -> Dict[str, Any]:
     if not isinstance(raw, dict):
         raise ValueError("keywords-reduce statistics must be objects")
     value = raw.get("value")
@@ -87,8 +83,6 @@ def _validate_statistic(raw: Any, max_words: int) -> Dict[str, Any]:
     first_candidate = raw.get("firstCandidate")
     if not isinstance(value, str) or not value.strip():
         raise ValueError("keywords-reduce statistic value is invalid")
-    if _truncate_words(value, max_words) != value.strip():
-        raise ValueError("keywords-reduce statistic value exceeds its word limit")
     if not isinstance(count, int) or isinstance(count, bool) or count < 1:
         raise ValueError("keywords-reduce statistic count is invalid")
     if (
@@ -161,7 +155,7 @@ def keywords_map(payload: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _reduce_candidates(partials, leaf_start, max_words):
+def _reduce_candidates(partials, leaf_start):
     for partial in partials:
         if not isinstance(partial, list) or not partial or any(
             not isinstance(candidate, str) for candidate in partial
@@ -169,7 +163,7 @@ def _reduce_candidates(partials, leaf_start, max_words):
             raise ValueError("keywords-reduce partials must be string arrays")
     if not isinstance(leaf_start, int) or isinstance(leaf_start, bool) or leaf_start < 0:
         raise ValueError("keywords-reduce leafStartIndex is invalid")
-    return _candidate_statistics(partials, leaf_start, max_words)
+    return _candidate_statistics(partials, leaf_start)
 
 
 @execution_handler("keywords-reduce")
@@ -179,14 +173,13 @@ def keywords_reduce(payload: Dict[str, Any]) -> Dict[str, Any]:
         raise ValueError("keywords-reduce requires partials")
 
     config = get_task_config("keywords-reduce")
-    max_words = int(config.get("max_words_per_item", 3))
     input_kind = payload.get("inputKind")
     if input_kind == "candidates":
-        statistics = _reduce_candidates(partials, payload.get("leafStartIndex"), max_words)
+        statistics = _reduce_candidates(partials, payload.get("leafStartIndex"))
     elif input_kind == "statistics":
         if any(not isinstance(partial, list) or not partial for partial in partials):
             raise ValueError("keywords-reduce partials must be statistic arrays")
-        statistics = _merge_statistics(partials, max_words)
+        statistics = _merge_statistics(partials)
     else:
         raise ValueError("keywords-reduce inputKind is invalid")
 

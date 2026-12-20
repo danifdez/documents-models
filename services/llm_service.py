@@ -362,8 +362,7 @@ class LLMService:
         """Chat completion. Returns the assistant message content.
 
         Thinking is suppressed by default through the model chat template and
-        any <think> blocks are stripped. This works for Qwen3 and Qwen3.8,
-        whose template rejects system messages placed after the user message.
+        the engine reasoning budget. Any remaining <think> blocks are stripped.
 
         `response_format` follows the OpenAI convention
         ({"type": "json_object", "schema": {...}}): the server compiles the
@@ -393,6 +392,8 @@ class LLMService:
         if not allow_thinking:
             template_kwargs.setdefault("enable_thinking", False)
             template_kwargs.setdefault("preserve_thinking", False)
+            if template_kwargs["enable_thinking"] is False:
+                body["reasoning_budget_tokens"] = 0
         if template_kwargs:
             body["chat_template_kwargs"] = template_kwargs
         resp = self._post("/v1/chat/completions", body)

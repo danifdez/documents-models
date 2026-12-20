@@ -50,6 +50,7 @@ CMAKE_ARGS=(
   -S "$SOURCE_DIR"
   -B "$BUILD_DIR"
   -DCMAKE_BUILD_TYPE=Release
+  -DLLAMA_BUILD_IS_DEV=OFF
   -DLLAMA_CURL=OFF
   -DLLAMA_BUILD_TESTS=OFF
   -DLLAMA_BUILD_EXAMPLES=OFF
@@ -68,6 +69,6 @@ esac
 
 log_info "Building llama-server ($VARIANT)"
 cmake "${CMAKE_ARGS[@]}"
-cmake --build "$BUILD_DIR" --target llama-server --parallel "$(getconf _NPROCESSORS_ONLN)"
+cmake --build "$BUILD_DIR" --target llama-server --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-$(getconf _NPROCESSORS_ONLN)}"
 SERVER="$BUILD_DIR/bin/llama-server"
 [ -x "$SERVER" ] || die "llama-server build did not produce an executable" 5

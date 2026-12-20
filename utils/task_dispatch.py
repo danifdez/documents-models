@@ -3,7 +3,7 @@ import inspect
 import logging
 from typing import Any, Callable, Dict, Optional
 
-from common.execution_registry import TASK_HANDLERS
+from common.execution_registry import MODEL_PRELOADERS, TASK_HANDLERS
 
 logger = logging.getLogger(__name__)
 
@@ -84,3 +84,11 @@ def ensure_task_handler(task_type: str) -> bool:
         if task_type in TASK_HANDLERS:
             return True
     return False
+
+
+def preload_task_models(task_types: list[str]) -> None:
+    """Initialize models in the worker process before accepting assignments."""
+    for task_type in dict.fromkeys(task_types):
+        if not ensure_task_handler(task_type) or task_type not in MODEL_PRELOADERS:
+            raise ValueError(f"No model preloader registered for {task_type}")
+        MODEL_PRELOADERS[task_type]()

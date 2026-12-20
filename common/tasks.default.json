@@ -11,8 +11,7 @@
     "enabled": true,
     "type": "utility",
     "capabilities": [],
-    "max_items": 10,
-    "max_words_per_item": 3
+    "max_items": 10
   },
   "key-point-map": {
     "enabled": true,

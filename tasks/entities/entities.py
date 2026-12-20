@@ -274,7 +274,10 @@ def _dedupe(entities: List[Dict[str, Any]]) -> List[Dict[str, str]]:
     ]
 
 
-@execution_handler("entity-extraction-map")
+@execution_handler(
+    "entity-extraction-map",
+    preload=lambda: _get_entity_pipeline(get_task_config("entity-extraction-map")),
+)
 def entity_extraction_map(payload: Dict[str, Any]) -> Dict[str, Any]:
     content = payload.get("content")
     if not isinstance(content, str):
