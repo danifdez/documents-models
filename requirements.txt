@@ -15,7 +15,7 @@ mutagen==1.48.1
 odfpy==1.4.1
 faster-whisper==1.2.1
 # Faster Whisper 1.2.1 still uses av.open(metadata_errors=...), removed in PyAV 19.
-av==18.1.0
+av==18.1.1
 websockets==17.4
 anyio==4.16.0
 urllib3==2.8.0
