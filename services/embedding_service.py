@@ -3,6 +3,7 @@ from threading import Lock
 from typing import List
 from utils.device import get_device
 from lib.llm.config import get_task_config
+from lib import telemetry
 
 
 class EmbeddingService:
@@ -23,29 +24,31 @@ class EmbeddingService:
         self.model = SentenceTransformer(self.model_name, device=self.device)
         self._inference_lock = Lock()
 
+    def _encode(self, texts: List[str], normalize_embeddings: bool):
+        with self._inference_lock, telemetry.inference_span(
+            {"model": self.model_name}, "embeddings", provider="sentence-transformers", local=True,
+        ) as current:
+            embeddings = self.model.encode(texts, normalize_embeddings=normalize_embeddings)
+            if current is not None:
+                current.set_attribute("gen_ai.response.model", self.model_name)
+                if embeddings.ndim > 1:
+                    current.set_attribute("gen_ai.embeddings.dimension.count", int(embeddings.shape[-1]))
+            return embeddings
+
     def encode(self, texts: List[str], normalize_embeddings: bool = True):
         """Encode passages (documents) with the E5 passage prefix."""
         prefixed = [f"passage: {t}" for t in texts]
-        with self._inference_lock:
-            return self.model.encode(
-                prefixed, normalize_embeddings=normalize_embeddings
-            )
+        return self._encode(prefixed, normalize_embeddings)
 
     def encode_single(self, text: str, normalize_embeddings: bool = True):
         """Encode a single passage."""
         prefixed = f"passage: {text}"
-        with self._inference_lock:
-            return self.model.encode(
-                [prefixed], normalize_embeddings=normalize_embeddings
-            )[0]
+        return self._encode([prefixed], normalize_embeddings)[0]
 
     def encode_query(self, text: str, normalize_embeddings: bool = True):
         """Encode a search query (E5 asymmetric prefix)."""
         prefixed = f"query: {text}"
-        with self._inference_lock:
-            return self.model.encode(
-                [prefixed], normalize_embeddings=normalize_embeddings
-            )[0]
+        return self._encode([prefixed], normalize_embeddings)[0]
 
 
 # Singleton instance

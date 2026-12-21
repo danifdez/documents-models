@@ -21,7 +21,7 @@ def _source(payload: dict) -> tuple[str, str]:
     raise ValueError(f"Unsupported source type: {source_type}")
 
 
-@execution_handler("ingest-content")
+@execution_handler("ingest-content", preload=get_embedding_service)
 def ingest(payload: dict) -> HandlerOutput:
     source_type, source_id = _source(payload)
     content = payload.get("content")
