@@ -6,6 +6,7 @@ from threading import Lock
 
 from common.execution_registry import execution_handler
 from common.media_formats import MEDIA_EXTENSIONS, VIDEO_EXTENSIONS
+from lib import telemetry
 from lib.llm.config import get_task_config
 
 logger = logging.getLogger(__name__)
@@ -64,7 +65,7 @@ def _extract_audio_from_video(video_path: str) -> str:
     return audio_path
 
 
-@execution_handler("transcribe")
+@execution_handler("transcribe", preload=_get_model)
 def transcribe(payload) -> dict:
     ext = payload.get("extension")
     if not isinstance(ext, str) or ext.lower() not in MEDIA_EXTENSIONS:
@@ -88,16 +89,17 @@ def transcribe(payload) -> dict:
         config = get_task_config("transcribe")
         beam_size = config.get("beam_size", 5)
 
+        model_name = config.get("model", "base")
         model = _get_model()
-        with _inference_lock:
-            segments, info = model.transcribe(
-                audio_path, beam_size=beam_size
-            )
-            transcript_parts = []
-            for segment in segments:
-                transcript_parts.append(segment.text.strip())
-
-        transcript = " ".join(transcript_parts)
+        with _inference_lock, telemetry.inference_span(
+            {"model": model_name, "response_format": {"type": "text"}},
+            "transcribe", provider="faster-whisper", local=True,
+        ) as current:
+            segments, info = model.transcribe(audio_path, beam_size=beam_size)
+            transcript = " ".join(segment.text.strip() for segment in segments)
+            if current is not None:
+                current.set_attribute("gen_ai.response.model", model_name)
+            telemetry.capture_output_messages(current, transcript)
 
         logger.info(
             "Transcription complete: language=%s (prob=%.2f), duration=%.1fs, chars=%d",
