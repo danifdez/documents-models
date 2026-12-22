@@ -6,7 +6,7 @@ from typing import Any, Dict, List
 
 from lib.execution.output_artifact import HandlerOutput, json_output_artifact
 
-EMBEDDING_DIMENSIONS = 384
+EMBEDDING_DIMENSIONS = 768
 MAX_CANDIDATES = 5_000
 VECTOR_ARTIFACT_BATCH_SIZE = 256
 

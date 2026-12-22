@@ -179,6 +179,7 @@ class EmbeddingServiceTests(unittest.TestCase):
             patch.object(embedding_service, "SentenceTransformer") as loader,
         ):
             model = loader.return_value
+            model.get_embedding_dimension.return_value = EMBEDDING_DIMENSIONS
             model.encode.return_value = np.array([QUERY_VECTOR])
             service = embedding_service.get_embedding_service()
             self.assertIs(service, embedding_service.get_embedding_service())

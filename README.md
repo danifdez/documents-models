@@ -46,7 +46,7 @@ compatible steps.
 
 | Capability | Model |
 |------------|-------|
-| Embeddings | `intfloat/multilingual-e5-small` (384-dim, sentence-transformers) |
+| Embeddings | `intfloat/multilingual-e5-base` (768-dim, sentence-transformers) |
 | Summarization | `facebook/mbart-large-50-one-to-many-mmt` |
 | Translation | `Helsinki-NLP/opus-mt-{src}-{tgt}` (per language pair) |
 | NER | `Davlan/xlm-roberta-base-ner-hrl` (multilingual XLM-RoBERTa, CPU by default) |

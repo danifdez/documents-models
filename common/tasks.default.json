@@ -81,7 +81,7 @@
   "embedding": {
     "enabled": true,
     "type": "sentence-transformer",
-    "model": "intfloat/multilingual-e5-small",
+    "model": "intfloat/multilingual-e5-base",
     "capabilities": ["embeddings"]
   },
   "summarize-map": {

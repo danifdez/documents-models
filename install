@@ -320,7 +320,7 @@ with open('config/tasks.json') as f:
 
 # Embedding model
 if tasks.get('embedding', {}).get('enabled', False):
-    model = tasks['embedding'].get('model', 'intfloat/multilingual-e5-small')
+    model = tasks['embedding'].get('model', 'intfloat/multilingual-e5-base')
     print(f'  Downloading embedding model: {model}', flush=True)
     from sentence_transformers import SentenceTransformer
     SentenceTransformer(model)

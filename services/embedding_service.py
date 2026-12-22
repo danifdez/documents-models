@@ -4,13 +4,14 @@ from typing import List
 from utils.device import get_device
 from lib.llm.config import get_task_config
 from lib import telemetry
+from common.vector_contract import EMBEDDING_DIMENSIONS
 
 
 class EmbeddingService:
     """Centralized, multilingual embedding service.
 
     Single service for every table (workspace RAG, assistant folder files
-    and personal memory): they all share the same E5 model and the same 384-dim
+    and personal memory): they all share the same model and the same 768-dim
     geometry. E5 is asymmetric — passages and queries get distinct
     prefixes (``passage:`` / ``query:``) — so symmetric callers (e.g. dedupe by
     cosine similarity) must compare ``encode`` against ``encode``, never against
@@ -19,9 +20,11 @@ class EmbeddingService:
 
     def __init__(self):
         task_config = get_task_config("embedding")
-        self.model_name = task_config.get("model", "intfloat/multilingual-e5-small")
+        self.model_name = task_config.get("model", "intfloat/multilingual-e5-base")
         self.device = get_device()
         self.model = SentenceTransformer(self.model_name, device=self.device)
+        if self.model.get_embedding_dimension() != EMBEDDING_DIMENSIONS:
+            raise ValueError(f"Embedding model dimension must match the vector schema ({EMBEDDING_DIMENSIONS})")
         self._inference_lock = Lock()
 
     def _encode(self, texts: List[str], normalize_embeddings: bool):

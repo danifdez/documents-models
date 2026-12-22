@@ -53,7 +53,7 @@ def _download_steps(tasks):
     # Embedding model (always needed for RAG/search)
     embedding_task = tasks.get("embedding", {})
     if embedding_task.get("enabled", False):
-        model = embedding_task.get("model", "intfloat/multilingual-e5-small")
+        model = embedding_task.get("model", "intfloat/multilingual-e5-base")
         steps.append(("embeddings", model, download_embedding))
 
     entity_task = tasks.get("entity-extraction-map", {})
