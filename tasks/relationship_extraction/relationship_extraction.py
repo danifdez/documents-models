@@ -2,6 +2,7 @@
 
 import re
 from itertools import combinations, islice
+from statistics import fmean
 from threading import Lock
 from typing import Any, Dict, List, Set
 
@@ -138,6 +139,9 @@ def _relation_definitions(config: Dict[str, Any]) -> List[Dict[str, Any]]:
     configured = config.get("relations", _DEFAULT_RELATIONS)
     if not isinstance(configured, list) or not configured:
         raise ValueError("relationship-extraction-map relations must be a non-empty list")
+    alternatives = config.get("additional_hypotheses", {})
+    if not isinstance(alternatives, dict):
+        raise ValueError("additional_hypotheses must map predicates to templates")
     definitions = []
     defaults = {item["predicate"]: item for item in _DEFAULT_RELATIONS}
     for item in configured:
@@ -149,11 +153,20 @@ def _relation_definitions(config: Dict[str, Any]) -> List[Dict[str, Any]]:
             raise ValueError(
                 "relationship-extraction-map relations require predicate and label"
             )
+        templates = alternatives.get(predicate, [])
+        if not isinstance(templates, list) or any(
+            not isinstance(template, str)
+            or "{subject}" not in template
+            or "{object}" not in template
+            for template in templates
+        ):
+            raise ValueError(f"Invalid hypothesis templates for {predicate}")
         default = defaults.get(predicate, {})
         definitions.append(
             {
                 "predicate": predicate,
                 "label": label,
+                "templates": templates,
                 "symmetric": bool(item.get("symmetric", False)),
                 "source_types": {_entity_type(value) for value in item.get("source_types", default.get("source_types", []))},
                 "target_types": {_entity_type(value) for value in item.get("target_types", default.get("target_types", []))},
@@ -195,7 +208,14 @@ def _classify_direction(
     ]
     if not candidates:
         return []
-    by_label = {definition["label"]: definition for definition in candidates}
+    names = {"subject": subject["name"], "object": obj["name"]}
+    hypotheses = {}
+    for definition in candidates:
+        original = f"{subject['name']} {definition['label']} {obj['name']}."
+        variants = [template.format(**names) for template in definition["templates"]]
+        hypotheses[definition["predicate"]] = list(dict.fromkeys([original, *variants]))
+    # The pipeline ranks full sentences, so match its scores by text, not position.
+    labels = list(dict.fromkeys(text for group in hypotheses.values() for text in group))
     with telemetry.inference_span(
         {"model": config.get("model") or _DEFAULT_MODEL},
         "zero-shot-classification",
@@ -204,27 +224,28 @@ def _classify_direction(
     ):
         result = classifier(
             context,
-            candidate_labels=list(by_label),
-            hypothesis_template=f"{subject['name']} {{}} {obj['name']}.",
+            candidate_labels=labels,
+            hypothesis_template="{}",
             multi_label=True,
             batch_size=2,
         )
     if not isinstance(result, dict):
         return []
-    scores = dict(zip(result.get("labels", []), result.get("scores", [])))
+    scores = dict(zip(result["labels"], result["scores"], strict=True))
     threshold = float(config.get("score_threshold", 0.8))
-    return [
-        {
-            "subject": subject["name"],
-            "predicate": definition["predicate"],
-            "object": obj["name"],
-            "confidence": scores[label],
-            "context": context,
-            "symmetric": definition["symmetric"],
-        }
-        for label, definition in by_label.items()
-        if label in scores and scores[label] >= threshold
-    ]
+    relationships = []
+    for definition in candidates:
+        predicate = definition["predicate"]
+        confidence = fmean(scores[text] for text in hypotheses[predicate])
+        if confidence >= threshold:
+            relationships.append({
+                **names,
+                "predicate": predicate,
+                "confidence": confidence,
+                "context": context,
+                "symmetric": definition["symmetric"],
+            })
+    return relationships
 
 
 def _classify_relationships(
