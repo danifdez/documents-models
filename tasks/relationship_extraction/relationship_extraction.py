@@ -7,9 +7,11 @@ from threading import Lock
 from typing import Any, Dict, List, Set
 
 from common.execution_registry import execution_handler
+from lib import telemetry
 from lib.llm.config import get_task_config
 from lib.llm.text import strip_dense_blobs
 
+_DEFAULT_MODEL = "joeddav/xlm-roberta-large-xnli"
 _PERSON = ["PERSON"]
 _ORGANIZATION = ["ORG", "NORP"]
 _PLACE = ["GPE", "LOC"]
@@ -82,9 +84,7 @@ def _pipeline_device(config: Dict[str, Any]) -> int | str:
 
 
 def _get_relationship_pipeline(config: Dict[str, Any]):
-    model_name = str(
-        config.get("model") or "joeddav/xlm-roberta-large-xnli"
-    )
+    model_name = str(config.get("model") or _DEFAULT_MODEL)
     revision = config.get("model_revision")
     device = _pipeline_device(config)
     key = (model_name, revision, device)
@@ -203,13 +203,19 @@ def _classify_direction(
     if not candidates:
         return []
     by_label = {definition["label"]: definition for definition in candidates}
-    result = classifier(
-        [context, f"{subject['name']} and {obj['name']}."],
-        candidate_labels=list(by_label),
-        hypothesis_template=f"{subject['name']} {{}} {obj['name']}.",
-        multi_label=True,
-        batch_size=2,
-    )
+    with telemetry.inference_span(
+        {"model": config.get("model") or _DEFAULT_MODEL},
+        "zero-shot-classification",
+        provider="huggingface",
+        local=True,
+    ):
+        result = classifier(
+            [context, f"{subject['name']} and {obj['name']}."],
+            candidate_labels=list(by_label),
+            hypothesis_template=f"{subject['name']} {{}} {obj['name']}.",
+            multi_label=True,
+            batch_size=2,
+        )
     if not isinstance(result, list) or len(result) != 2:
         return []
     actual = dict(zip(result[0].get("labels", []), result[0].get("scores", [])))
@@ -339,7 +345,12 @@ def _validate_partial(entry: Any) -> Dict[str, Any]:
     }
 
 
-@execution_handler("relationship-extraction-map")
+@execution_handler(
+    "relationship-extraction-map",
+    preload=lambda: _get_relationship_pipeline(
+        get_task_config("relationship-extraction-map")
+    ),
+)
 def relationship_extraction_map(payload: Dict[str, Any]) -> Dict[str, Any]:
     content = payload.get("content")
     if not isinstance(content, str):

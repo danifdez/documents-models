@@ -3,6 +3,8 @@ from unittest.mock import Mock, patch
 
 from common.execution_registry import TASK_HANDLERS
 from lib.execution.step_executor import execute_assignment
+from lib.llm.config import get_task_config
+from utils.task_dispatch import preload_task_models
 from tasks.relationship_extraction.relationship_extraction import (
     relationship_extraction_map,
     relationship_extraction_reduce,
@@ -20,6 +22,13 @@ def _relationship(subject, predicate, obj, confidence=0.5):
 
 
 class RelationshipExtractionStepTest(unittest.TestCase):
+    @patch(
+        "tasks.relationship_extraction.relationship_extraction._get_relationship_pipeline"
+    )
+    def test_preloads_the_configured_classifier(self, get_pipeline):
+        preload_task_models(["relationship-extraction-map"])
+        get_pipeline.assert_called_once_with(get_task_config("relationship-extraction-map"))
+
     def test_registers_only_durable_relationship_extraction_capabilities(self):
         self.assertIn("relationship-extraction-map", TASK_HANDLERS)
         self.assertIn("relationship-extraction-reduce", TASK_HANDLERS)
