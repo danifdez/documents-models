@@ -40,15 +40,7 @@ class RelationshipExtractionStepTest(unittest.TestCase):
         "tasks.relationship_extraction.relationship_extraction._get_relationship_pipeline"
     )
     def test_map_classifies_only_configured_relationships(self, get_pipeline):
-        classifier = Mock()
-
-        def classify(_context, **kwargs):
-            return [
-                {"labels": ["created"], "scores": [0.94]},
-                {"labels": ["created"], "scores": [0.1]},
-            ]
-
-        classifier.side_effect = classify
+        classifier = Mock(return_value={"labels": ["created"], "scores": [0.94]})
         get_pipeline.return_value = classifier
 
         result = relationship_extraction_map(
@@ -68,18 +60,18 @@ class RelationshipExtractionStepTest(unittest.TestCase):
         self.assertEqual(
             result["relationships"][0]["predicate"], "created"
         )
-        self.assertGreater(result["relationships"][0]["confidence"], 0.99)
+        self.assertEqual(result["relationships"][0]["confidence"], 0.94)
         classifier.assert_called_once()
+        self.assertEqual(
+            classifier.call_args.args, ("Ada Lovelace created the Analytical Engine.",)
+        )
 
     @patch(
         "tasks.relationship_extraction.relationship_extraction._get_relationship_pipeline"
     )
     def test_map_accepts_documents_organization_type(self, get_pipeline):
         get_pipeline.return_value = Mock(
-            return_value=[
-                {"labels": ["founded"], "scores": [0.98]},
-                {"labels": ["founded"], "scores": [0.10]},
-            ]
+            return_value={"labels": ["founded"], "scores": [0.98]}
         )
 
         result = relationship_extraction_map(
@@ -103,10 +95,7 @@ class RelationshipExtractionStepTest(unittest.TestCase):
     )
     def test_map_rejects_scores_below_the_configured_threshold(self, get_pipeline):
         classifier = Mock(
-            return_value=[
-                {"labels": ["works for"], "scores": [0.79]},
-                {"labels": ["works for"], "scores": [0.1]},
-            ]
+            return_value={"labels": ["works for"], "scores": [0.79]}
         )
         get_pipeline.return_value = classifier
 
@@ -125,26 +114,17 @@ class RelationshipExtractionStepTest(unittest.TestCase):
     @patch(
         "tasks.relationship_extraction.relationship_extraction._get_relationship_pipeline"
     )
-    def test_map_rejects_high_prior_scores_without_contextual_evidence(
-        self, get_pipeline
-    ):
-        classifier = Mock(
+    def test_map_uses_highest_score_across_predicates_and_directions(self, get_pipeline):
+        get_pipeline.return_value = Mock(
             side_effect=[
-                [
-                    {"labels": ["owns"], "scores": [0.9]},
-                    {"labels": ["owns"], "scores": [0.5]},
-                ],
-                [
-                    {"labels": ["is part of"], "scores": [0.9]},
-                    {"labels": ["is part of"], "scores": [0.5]},
-                ],
+                {"labels": ["owns"], "scores": [0.91]},
+                {"labels": ["is part of", "owns"], "scores": [0.93, 0.92]},
             ]
         )
-        get_pipeline.return_value = classifier
 
         result = relationship_extraction_map(
             {
-                "content": "Acme mentioned Globex in its report.",
+                "content": "Globex is part of Acme.",
                 "entities": [
                     {"name": "Acme", "type": "ORG"},
                     {"name": "Globex", "type": "ORG"},
@@ -152,7 +132,11 @@ class RelationshipExtractionStepTest(unittest.TestCase):
             }
         )
 
-        self.assertEqual(result, {"relationships": []})
+        relationship, = result["relationships"]
+        self.assertEqual(relationship["subject"], "Globex")
+        self.assertEqual(relationship["predicate"], "part_of")
+        self.assertEqual(relationship["object"], "Acme")
+        self.assertEqual(relationship["confidence"], 0.93)
 
     @patch(
         "tasks.relationship_extraction.relationship_extraction._get_relationship_pipeline"
@@ -160,14 +144,8 @@ class RelationshipExtractionStepTest(unittest.TestCase):
     def test_map_collapses_reverse_symmetric_relationships(self, get_pipeline):
         classifier = Mock(
             side_effect=[
-                [
-                    {"labels": ["is partnered with"], "scores": [0.95]},
-                    {"labels": ["is partnered with"], "scores": [0.5]},
-                ],
-                [
-                    {"labels": ["is partnered with"], "scores": [0.96]},
-                    {"labels": ["is partnered with"], "scores": [0.5]},
-                ],
+                {"labels": ["is partnered with"], "scores": [0.95]},
+                {"labels": ["is partnered with"], "scores": [0.96]},
             ]
         )
         get_pipeline.return_value = classifier

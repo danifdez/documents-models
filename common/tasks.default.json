@@ -274,8 +274,6 @@
     "max_pairs": 32,
     "max_relations_per_pair": 1,
     "score_threshold": 0.8,
-    "evidence_margin": 2.5,
-    "specificity_margin": 0.7,
     "relations": [
       {"predicate": "works_for", "label": "works for"},
       {"predicate": "leads", "label": "leads"},

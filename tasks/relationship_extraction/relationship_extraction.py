@@ -2,7 +2,6 @@
 
 import re
 from itertools import combinations, islice
-from math import exp, log
 from threading import Lock
 from typing import Any, Dict, List, Set
 
@@ -24,26 +23,26 @@ _DOCUMENTS_ENTITY_TYPES = {
     "ORGANIZATION": "ORG",
 }
 _DEFAULT_RELATIONS = [
-    {"predicate": "works_for", "label": "works for", "source_types": _PERSON, "target_types": _ORGANIZATION, "priority": 2},
-    {"predicate": "leads", "label": "leads", "source_types": _PERSON, "target_types": _ORGANIZATION, "priority": 3},
-    {"predicate": "member_of", "label": "is a member of", "source_types": _PERSON + _ORGANIZATION, "target_types": _ORGANIZATION, "priority": 2},
-    {"predicate": "founded", "label": "founded", "source_types": _PERSON + _ORGANIZATION, "target_types": _ORGANIZATION, "priority": 3},
-    {"predicate": "owns", "label": "owns", "source_types": _PERSON + _ORGANIZATION, "target_types": _ORGANIZATION + _CREATION + ["FAC"], "priority": 2},
-    {"predicate": "acquired", "label": "acquired", "source_types": _ORGANIZATION, "target_types": _ORGANIZATION + _CREATION, "priority": 3},
-    {"predicate": "subsidiary_of", "label": "is a subsidiary of", "source_types": _ORGANIZATION, "target_types": _ORGANIZATION, "priority": 3},
-    {"predicate": "partnered_with", "label": "is partnered with", "source_types": _ORGANIZATION, "target_types": _ORGANIZATION, "symmetric": True, "priority": 2},
-    {"predicate": "competes_with", "label": "competes with", "source_types": _ORGANIZATION, "target_types": _ORGANIZATION, "symmetric": True, "priority": 2},
-    {"predicate": "located_in", "label": "is located in", "source_types": _ORGANIZATION + ["FAC"] + _CREATION, "target_types": _PLACE, "priority": 1},
-    {"predicate": "headquartered_in", "label": "is headquartered in", "source_types": _ORGANIZATION, "target_types": _PLACE, "priority": 3},
-    {"predicate": "part_of", "label": "is part of", "source_types": _ORGANIZATION + _PLACE + ["FAC"] + _CREATION, "target_types": _ORGANIZATION + _PLACE + ["FAC"] + _CREATION, "priority": 1},
-    {"predicate": "created", "label": "created", "source_types": _PERSON + _ORGANIZATION, "target_types": _CREATION, "priority": 2},
-    {"predicate": "uses", "label": "uses", "source_types": _PERSON + _ORGANIZATION, "target_types": _CREATION, "priority": 1},
-    {"predicate": "married_to", "label": "is married to", "source_types": _PERSON, "target_types": _PERSON, "symmetric": True, "priority": 2},
-    {"predicate": "parent_of", "label": "is a parent of", "source_types": _PERSON, "target_types": _PERSON, "priority": 3},
-    {"predicate": "born_in", "label": "was born in", "source_types": _PERSON, "target_types": _PLACE, "priority": 3},
-    {"predicate": "died_in", "label": "died in", "source_types": _PERSON, "target_types": _PLACE, "priority": 3},
-    {"predicate": "studied_at", "label": "studied at", "source_types": _PERSON, "target_types": _ORGANIZATION + ["FAC"], "priority": 3},
-    {"predicate": "governs", "label": "governs", "source_types": _PERSON + _ORGANIZATION, "target_types": _ORGANIZATION + _PLACE, "priority": 2},
+    {"predicate": "works_for", "label": "works for", "source_types": _PERSON, "target_types": _ORGANIZATION},
+    {"predicate": "leads", "label": "leads", "source_types": _PERSON, "target_types": _ORGANIZATION},
+    {"predicate": "member_of", "label": "is a member of", "source_types": _PERSON + _ORGANIZATION, "target_types": _ORGANIZATION},
+    {"predicate": "founded", "label": "founded", "source_types": _PERSON + _ORGANIZATION, "target_types": _ORGANIZATION},
+    {"predicate": "owns", "label": "owns", "source_types": _PERSON + _ORGANIZATION, "target_types": _ORGANIZATION + _CREATION + ["FAC"]},
+    {"predicate": "acquired", "label": "acquired", "source_types": _ORGANIZATION, "target_types": _ORGANIZATION + _CREATION},
+    {"predicate": "subsidiary_of", "label": "is a subsidiary of", "source_types": _ORGANIZATION, "target_types": _ORGANIZATION},
+    {"predicate": "partnered_with", "label": "is partnered with", "source_types": _ORGANIZATION, "target_types": _ORGANIZATION, "symmetric": True},
+    {"predicate": "competes_with", "label": "competes with", "source_types": _ORGANIZATION, "target_types": _ORGANIZATION, "symmetric": True},
+    {"predicate": "located_in", "label": "is located in", "source_types": _ORGANIZATION + ["FAC"] + _CREATION, "target_types": _PLACE},
+    {"predicate": "headquartered_in", "label": "is headquartered in", "source_types": _ORGANIZATION, "target_types": _PLACE},
+    {"predicate": "part_of", "label": "is part of", "source_types": _ORGANIZATION + _PLACE + ["FAC"] + _CREATION, "target_types": _ORGANIZATION + _PLACE + ["FAC"] + _CREATION},
+    {"predicate": "created", "label": "created", "source_types": _PERSON + _ORGANIZATION, "target_types": _CREATION},
+    {"predicate": "uses", "label": "uses", "source_types": _PERSON + _ORGANIZATION, "target_types": _CREATION},
+    {"predicate": "married_to", "label": "is married to", "source_types": _PERSON, "target_types": _PERSON, "symmetric": True},
+    {"predicate": "parent_of", "label": "is a parent of", "source_types": _PERSON, "target_types": _PERSON},
+    {"predicate": "born_in", "label": "was born in", "source_types": _PERSON, "target_types": _PLACE},
+    {"predicate": "died_in", "label": "died in", "source_types": _PERSON, "target_types": _PLACE},
+    {"predicate": "studied_at", "label": "studied at", "source_types": _PERSON, "target_types": _ORGANIZATION + ["FAC"]},
+    {"predicate": "governs", "label": "governs", "source_types": _PERSON + _ORGANIZATION, "target_types": _ORGANIZATION + _PLACE},
 ]
 _relationship_pipelines: Dict[tuple, Any] = {}
 _relationship_pipeline_lock = Lock()
@@ -158,7 +157,6 @@ def _relation_definitions(config: Dict[str, Any]) -> List[Dict[str, Any]]:
                 "symmetric": bool(item.get("symmetric", False)),
                 "source_types": {_entity_type(value) for value in item.get("source_types", default.get("source_types", []))},
                 "target_types": {_entity_type(value) for value in item.get("target_types", default.get("target_types", []))},
-                "priority": int(item.get("priority", default.get("priority", 1))),
             }
         )
     return definitions
@@ -180,11 +178,6 @@ def _supports_types(
         (not subject_type or not definition["source_types"] or subject_type in definition["source_types"])
         and (not object_type or not definition["target_types"] or object_type in definition["target_types"])
     )
-
-
-def _logit(score: float) -> float:
-    bounded = min(max(score, 1e-7), 1 - 1e-7)
-    return log(bounded / (1 - bounded))
 
 
 def _classify_direction(
@@ -210,42 +203,27 @@ def _classify_direction(
         local=True,
     ):
         result = classifier(
-            [context, f"{subject['name']} and {obj['name']}."],
+            context,
             candidate_labels=list(by_label),
             hypothesis_template=f"{subject['name']} {{}} {obj['name']}.",
             multi_label=True,
             batch_size=2,
         )
-    if not isinstance(result, list) or len(result) != 2:
+    if not isinstance(result, dict):
         return []
-    actual = dict(zip(result[0].get("labels", []), result[0].get("scores", [])))
-    neutral = dict(zip(result[1].get("labels", []), result[1].get("scores", [])))
+    scores = dict(zip(result.get("labels", []), result.get("scores", [])))
     threshold = float(config.get("score_threshold", 0.8))
-    evidence_margin = float(config.get("evidence_margin", 2.5))
-    specificity_margin = float(config.get("specificity_margin", 0.7))
-    scored = []
-    for label, definition in by_label.items():
-        score = float(actual.get(label, 0))
-        evidence = _logit(score) - _logit(float(neutral.get(label, 0.5)))
-        if score >= threshold and evidence >= evidence_margin:
-            scored.append((definition, score, _logit(score), evidence))
-    if not scored:
-        return []
-    best_logit = max(item[2] for item in scored)
-    eligible = [item for item in scored if best_logit - item[2] <= specificity_margin]
-    eligible.sort(key=lambda item: (item[0]["priority"], item[2]), reverse=True)
-    max_relations = int(config.get("max_relations_per_pair", 1))
     return [
         {
             "subject": subject["name"],
             "predicate": definition["predicate"],
             "object": obj["name"],
-            "confidence": 1 / (1 + exp(-evidence)),
+            "confidence": scores[label],
             "context": context,
             "symmetric": definition["symmetric"],
-            "_evidence": evidence,
         }
-        for definition, _score, _actual_logit, evidence in eligible[:max_relations]
+        for label, definition in by_label.items()
+        if label in scores and scores[label] >= threshold
     ]
 
 
@@ -258,16 +236,9 @@ def _classify_relationships(
     threshold = float(config.get("score_threshold", 0.8))
     max_pairs = int(config.get("max_pairs", 64))
     max_relations_per_pair = int(config.get("max_relations_per_pair", 1))
-    evidence_margin = float(config.get("evidence_margin", 2.5))
-    specificity_margin = float(config.get("specificity_margin", 0.7))
     if not 0 <= threshold <= 1:
         raise ValueError("relationship-extraction-map score threshold is invalid")
-    if (
-        max_pairs < 1
-        or max_relations_per_pair < 1
-        or evidence_margin < 0
-        or specificity_margin < 0
-    ):
+    if max_pairs < 1 or max_relations_per_pair < 1:
         raise ValueError("relationship-extraction-map pair limits are invalid")
 
     present = [
@@ -288,10 +259,8 @@ def _classify_relationships(
             ) + _classify_direction(
                 classifier, context, second, first, definitions, config
             )
-            pair_results.sort(key=lambda item: item["_evidence"], reverse=True)
-            for relationship in pair_results[:max_relations_per_pair]:
-                relationship.pop("_evidence", None)
-                relationships.append(relationship)
+            pair_results.sort(key=lambda item: item["confidence"], reverse=True)
+            relationships.extend(pair_results[:max_relations_per_pair])
     return relationships
 
 
