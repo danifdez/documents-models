@@ -175,21 +175,29 @@ def _provider_for_experiment(experiment):
 
 
 def shutdown():
-    if _provider:
-        _provider.shutdown()
+    global _provider
     with _provider_lock:
         providers = list(_experiment_providers.values())
+        if _provider is not None:
+            providers.insert(0, _provider)
+        _provider = None
+        _experiment_providers.clear()
     for provider in providers:
         provider.shutdown()
 
 
 def flush():
-    if _provider:
-        _provider.force_flush()
     with _provider_lock:
         providers = list(_experiment_providers.values())
+        if _provider is not None:
+            providers.insert(0, _provider)
+    logger = logging.getLogger(__name__)
     for provider in providers:
-        provider.force_flush()
+        try:
+            if not provider.force_flush():
+                logger.warning("OpenTelemetry span flush timed out")
+        except Exception:
+            logger.warning("OpenTelemetry span flush failed")
 
 
 @contextmanager
@@ -277,6 +285,9 @@ def assignment_context(function):
             _execution_ids.reset(ids_token)
             _experiment_id.reset(experiment_token)
             detach(token)
+            # The worker may be stopped as soon as its result is delivered.
+            # Flush ended spans before returning the assignment outcome.
+            flush()
     return wrapped
 
 

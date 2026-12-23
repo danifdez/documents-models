@@ -21,6 +21,7 @@ logger = logging.getLogger(__name__)
 
 PROCESS_POLL_SECONDS = 0.05
 PROCESS_STOP_GRACE_SECONDS = 1.0
+PROCESS_SHUTDOWN_GRACE_SECONDS = 10.0
 
 HandlerExecutor = Callable[..., dict]
 
@@ -193,7 +194,7 @@ class HandlerProcessPool:
             try:
                 if slot.process.is_alive():
                     slot.connection.send({"kind": "shutdown"})
-                    slot.process.join(PROCESS_STOP_GRACE_SECONDS)
+                    slot.process.join(PROCESS_SHUTDOWN_GRACE_SECONDS)
             except (EOFError, OSError):
                 pass
             finally:

@@ -277,7 +277,10 @@ class TelemetryBoundaryTest(unittest.TestCase):
                             "experimentId": experiment,
                         },
                     }})
-                telemetry.flush()
+                    self.assertTrue(any(
+                        header == experiment and task.encode() in body
+                        for header, body in received
+                    ))
                 telemetry.shutdown()
             for experiment, own, other in (("11", b"task-eleven", b"task-twelve"),
                                             ("12", b"task-twelve", b"task-eleven")):
