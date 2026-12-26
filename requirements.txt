@@ -1,5 +1,6 @@
 -r requirements-telemetry.txt
 docling==2.157.0
+markdown-it-py==4.2.0
 docling-parse==7.28.0
 lxml_html_clean==0.4.7
 beautifulsoup4==4.15.0

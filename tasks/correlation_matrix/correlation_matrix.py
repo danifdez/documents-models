@@ -44,11 +44,12 @@ def correlation_matrix(payload) -> dict:
         p_values = [[0.0] * n for _ in range(n)]
 
         for i in range(n):
-            matrix[i][i] = 1.0
-            p_values[i][i] = 0.0
+            defined = sub[keys[i]].count() >= 3 and sub[keys[i]].nunique() > 1
+            matrix[i][i] = 1.0 if defined else None
+            p_values[i][i] = 0.0 if defined else None
             for j in range(i + 1, n):
                 valid = sub[[keys[i], keys[j]]].dropna()
-                if len(valid) < 3:
+                if len(valid) < 3 or valid.nunique().min() < 2:
                     matrix[i][j] = matrix[j][i] = None
                     p_values[i][j] = p_values[j][i] = None
                     continue

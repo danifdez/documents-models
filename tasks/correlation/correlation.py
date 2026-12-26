@@ -32,8 +32,12 @@ def correlation(payload) -> dict:
         if len(x) < 3:
             raise ValueError("Not enough data points (minimum 3)")
 
-        r, p_value = scipy_stats.pearsonr(x, y)
-        slope, intercept = np.polyfit(x, y, 1)
+        varying = x.nunique() > 1 and y.nunique() > 1
+        if varying:
+            r, p_value = scipy_stats.pearsonr(x, y)
+            slope, intercept = np.polyfit(x, y, 1)
+        else:
+            r = p_value = slope = intercept = None
 
         result = {
             "chartType": "scatter",
@@ -47,12 +51,12 @@ def correlation(payload) -> dict:
                     "slope": safe_float(slope),
                     "intercept": safe_float(intercept),
                     "xRange": [safe_float(x.min()), safe_float(x.max())],
-                },
+                } if varying else None,
             },
             "stats": {
                 "correlation": safe_float(r),
                 "pValue": safe_float(p_value),
-                "rSquared": safe_float(r ** 2),
+                "rSquared": safe_float(r ** 2) if varying else None,
                 "n": len(x),
                 "slope": safe_float(slope),
                 "intercept": safe_float(intercept),

@@ -31,7 +31,11 @@ def time_series(payload) -> dict:
         if len(sub) == 0:
             raise ValueError("No valid data points")
 
-        grouped = sub.set_index(date_field).resample(period)[value_field].mean().dropna()
+        grouped = sub.set_index(date_field).resample(period)[value_field].mean()
+        valid = grouped.notna()
+        # Preserve empty periods as gaps and fit against elapsed periods.
+        positions = np.flatnonzero(valid)
+        trend = np.polyfit(positions, grouped[valid].values, 1)[0] if len(positions) > 1 else None
 
         return {
             "chartType": "line",
@@ -45,8 +49,8 @@ def time_series(payload) -> dict:
                 "values": [safe_float(v) for v in grouped.values],
             },
             "stats": {
-                "dataPoints": len(grouped),
-                "trend": safe_float(np.polyfit(range(len(grouped)), grouped.values, 1)[0]) if len(grouped) > 1 else None,
+                "dataPoints": len(positions),
+                "trend": safe_float(trend),
             },
             "tableData": {
                 "labels": [str(d) for d in grouped.index],

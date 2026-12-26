@@ -1,3 +1,4 @@
+import math
 import os
 import logging
 import subprocess
@@ -96,7 +97,19 @@ def transcribe(payload) -> dict:
             "transcribe", provider="faster-whisper", local=True,
         ) as current:
             segments, info = model.transcribe(audio_path, beam_size=beam_size)
-            transcript = " ".join(segment.text.strip() for segment in segments)
+            parts = []
+            cues = []
+            for segment in segments:
+                text = segment.text.strip()
+                if not text:
+                    continue
+                parts.append(text)
+                start = getattr(segment, "start", None)
+                end = getattr(segment, "end", None)
+                if (isinstance(start, (int, float)) and isinstance(end, (int, float))
+                        and math.isfinite(end) and 0 <= start <= end):
+                    cues.append({"start": start, "end": end, "text": text})
+            transcript = " ".join(parts)
             if current is not None:
                 current.set_attribute("gen_ai.response.model", model_name)
             telemetry.capture_output_messages(current, transcript)
@@ -108,6 +121,7 @@ def transcribe(payload) -> dict:
 
         return {
             "transcript": transcript,
+            **({"segments": cues} if cues and len(cues) == len(parts) else {}),
             "language": info.language,
             "language_probability": info.language_probability,
             "duration": info.duration,

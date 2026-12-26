@@ -58,6 +58,70 @@ class DatasetAnalysisAssignmentTest(unittest.TestCase):
         self.assertEqual(value["chartData"]["labels"], ["Research", "30"])
         self.assertEqual(value["chartData"]["values"], [2, 1])
 
+    def analyze(self, operation, rows, **params):
+        types = {"x": "number", "y": "number", "day": "date"}
+        result = execute_assignment(
+            self.assignment(operation, {"datasetId": 1, "params": params}),
+            self.artifact([{
+                "datasetId": 1,
+                "schema": [{"key": k, "name": k, "type": types.get(k, "text")} for k in rows[0]],
+                "records": [{"id": i + 1, "data": row} for i, row in enumerate(rows)],
+            }]),
+        )
+        self.assertEqual(result["status"], "succeeded", result)
+        return result["output"]["value"]
+
+    def test_filtered_chart_refresh_and_distribution_limit(self):
+        rows = [{"site": f"Park {i}", "x": i} for i in range(32)]
+        rows.extend([{"site": "Yard", "x": 4}, {"site": "Park A", "x": None}])
+        scope = {"search": "park", "filters": [{"field": "x", "operator": "gte", "value": "0"}]}
+        params = dict(xField="site", yField="x", aggregation="sum", limit=2, **scope)
+        before = self.analyze("chart", rows, **params)
+        self.assertEqual(before["tableData"], {"labels": ["Park 31", "Park 30"], "values": [31, 30]})
+        self.assertEqual(before["stats"]["omittedCategories"], 30)
+        rows.append({"site": "Park 0", "x": 55})
+        after = self.analyze("chart", rows, **params)
+        self.assertEqual(after["tableData"], {"labels": ["Park 0", "Park 31"], "values": [55, 31]})
+        dist = self.analyze("distribution", rows, field="site", **scope)
+        self.assertEqual(dist["stats"]["omittedCategories"], 2)
+        self.assertEqual(dist["stats"]["omittedRecords"], 2)
+        self.assertEqual(dist["nonNullCount"], 33)
+        self.assertEqual(sum(dist["chartData"]["values"]), 31)
+
+    def test_unequal_pivot_groups_keep_missing_means_distinct_from_zero(self):
+        rows = [{"site": a, "group": b, "x": c} for a, b, c in [
+            ("A", "north", 0), ("A", "north", 4), ("A", "south", 8), ("B", "north", 0),
+        ]]
+        table = self.analyze("pivot-table", rows, rowField="site", colField="group",
+                             valueField="x", fn="mean")["tableData"]
+        self.assertEqual(table["values"], [[2, 8], [0, None]])
+        self.assertEqual(table["rowTotals"], [4, 0])
+        self.assertEqual(table["colTotals"], [1.333333, 8])
+        self.assertEqual(table["grandTotal"], 3)
+
+    def test_repeated_and_constant_coordinates(self):
+        rows = [{"x": n, "y": 2*n} for n in (0, 0, 3, 5)]
+        self.assertEqual(self.analyze("correlation", rows, field1="x", field2="y")["stats"]["correlation"], 1)
+        for row in rows:
+            row["x"] = 0
+        result = self.analyze("correlation", rows, field1="x", field2="y")
+        self.assertIsNone(result["chartData"]["regression"])
+        self.assertIsNone(result["stats"]["correlation"])
+        matrix = self.analyze("correlation-matrix", rows, fields=["x", "y"])
+        self.assertEqual(matrix["chartData"]["matrix"], [[None, None], [None, 1]])
+
+    def test_outlier_uses_source_record_after_missing_values(self):
+        rows = [{"x": n} for n in (1, 1, None, 2, 2, 3, 100)]
+        result = self.analyze("outliers", rows, field="x")
+        self.assertEqual(result["chartData"]["outliers"], [100])
+        self.assertEqual(result["chartData"]["allPoints"][-1]["recordId"], 7)
+
+    def test_missing_month_is_a_gap_not_an_immediate_successor(self):
+        series = self.analyze("time-series", [{"day": "2026-01-10", "x": 0},
+                              {"day": "2026-03-01", "x": 8}], dateField="day", valueField="x", period="M")
+        self.assertEqual(series["chartData"]["values"], [0, None, 8])
+        self.assertEqual(series["stats"], {"dataPoints": 2, "trend": 4})
+
     def test_query_joins_multiple_datasets_from_one_artifact(self):
         result = execute_assignment(
             self.assignment(

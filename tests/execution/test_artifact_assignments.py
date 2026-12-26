@@ -35,6 +35,22 @@ class ArtifactAssignmentTest(unittest.TestCase):
             },
         )
 
+    def test_text_formats_remain_data(self):
+        for extension, source, expected in (
+            (".txt", "/notes/test <b>", "<p>/notes/test &lt;b&gt;</p>"),
+            (".md", "# Findings\n\n**Result** <img>", "<strong>Result</strong> &lt;img&gt;"),
+            (".csv", '\ufeffSite,Note\nPark,"A, B"\nCourt,<x>', "<td>A, B</td>"),
+        ):
+            with self.subTest(extension=extension):
+                result = execute_assignment(
+                    self.assignment("document-extraction", "service", {"extension": extension}),
+                    {"document": source.encode()},
+                )
+                self.assertEqual(result["status"], "succeeded")
+                content = result["output"]["value"]["content"]
+                self.assertIn(expected, content)
+                self.assertNotIn("<x>", content)
+
     def test_rejects_document_extraction_without_its_artifact(self):
         result = execute_assignment(
             self.assignment(
@@ -71,7 +87,8 @@ class ArtifactAssignmentTest(unittest.TestCase):
         }
         model = Mock()
         model.transcribe.return_value = (
-            [SimpleNamespace(text=" Hello "), SimpleNamespace(text="world")],
+            [SimpleNamespace(text=" Hello ", start=0, end=0.5),
+             SimpleNamespace(text="world", start=0.5, end=1.25)],
             SimpleNamespace(
                 language="en",
                 language_probability=0.99,
@@ -94,6 +111,10 @@ class ArtifactAssignmentTest(unittest.TestCase):
             result["output"]["outcome"]["value"],
             {
                 "transcript": "Hello world",
+                "segments": [
+                    {"text": "Hello", "start": 0, "end": 0.5},
+                    {"text": "world", "start": 0.5, "end": 1.25},
+                ],
                 "language": "en",
                 "language_probability": 0.99,
                 "duration": 1.25,

@@ -67,11 +67,11 @@ def apply_filters(df, filters):
         elif op == "lte":
             df = df[pd.to_numeric(col, errors="coerce") <= float(value)]
         elif op == "contains":
-            df = df[col.astype(str).str.contains(str(value), case=False, na=False)]
+            df = df[col.astype(str).str.contains(str(value), case=False, na=False, regex=False)]
     return df
 
 
-def load_dataset(payload):
+def load_dataset(payload, *, apply_scope=True):
     """Load one dataset from the assignment artifact."""
     dataset_id = payload.get("datasetId")
     if not dataset_id:
@@ -84,6 +84,21 @@ def load_dataset(payload):
         raise ValueError("Dataset has no records")
 
     df = build_dataframe(schema, records)
+    if apply_scope:
+        params = payload.get("params") or {}
+        filters = params.get("filters") or []
+        if any(f.get("field") not in df.columns for f in filters):
+            raise ValueError("A filtered field is no longer available")
+        df = apply_filters(df, filters)
+        search = params.get("search")
+        fields = [f["key"] for f in schema if f.get("type") in ("text", "select") and f["key"] in df]
+        if search and fields:
+            matches = df[fields].apply(
+                lambda col: col.astype("string").str.contains(str(search), case=False, regex=False, na=False)
+            )
+            df = df[matches.any(axis=1)]
+        if df.empty:
+            raise ValueError("No data after applying filters")
     return dataset_id, df, schema
 
 

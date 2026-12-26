@@ -1,5 +1,5 @@
 from common.execution_registry import execution_handler
-from common.dataset import load_dataset, safe_float, apply_filters, dataset_labels
+from common.dataset import load_dataset, safe_float, dataset_labels
 import pandas as pd
 
 
@@ -50,10 +50,8 @@ def chart(payload) -> dict:
         sort_order = params.get("sortOrder", "desc")
         limit = params.get("limit", 20)
 
-        df = apply_filters(df, params.get("filters", []))
-
-        if len(df) == 0:
-            raise ValueError("No data after applying filters")
+        if y_field and y_field not in df.columns:
+            raise ValueError(f"Field '{y_field}' not found")
 
         x_def = next((f for f in schema if f["key"] == x_field), None)
         if not x_def or x_field not in df.columns:
@@ -85,6 +83,7 @@ def chart(payload) -> dict:
         else:
             grouped = grouped.sort_values(ascending=ascending)
 
+        category_count = len(grouped)
         if limit and limit > 0:
             grouped = grouped.head(int(limit))
 
@@ -93,6 +92,8 @@ def chart(payload) -> dict:
         values = [safe_float(v) for v in grouped.values]
 
         stats_dict = {"totalRecords": len(df), "categories": len(grouped)}
+        if category_count > len(grouped):
+            stats_dict["omittedCategories"] = category_count - len(grouped)
         if values:
             stats_dict["min"] = safe_float(min(v for v in values if v is not None))
             stats_dict["max"] = safe_float(max(v for v in values if v is not None))

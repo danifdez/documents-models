@@ -59,7 +59,11 @@ def distribution(payload) -> dict:
                 "labels": labels,
                 "values": [int(c) for c in freq.values],
             }
-            result["stats"] = {"uniqueCount": int(col.nunique())}
+            unique = int(col.nunique())
+            result["stats"] = {"uniqueCount": unique}
+            if unique > len(freq):
+                result["stats"]["omittedCategories"] = unique - len(freq)
+                result["stats"]["omittedRecords"] = int(len(col) - freq.sum())
 
         result["tableData"] = result["chartData"]
         result["operation"] = "distribution"

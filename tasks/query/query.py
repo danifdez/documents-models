@@ -11,7 +11,7 @@ def _load_query_dataset(payload):
         raise ValueError("datasetId or datasetIds is required")
 
     if dataset_id:
-        _, df, schema = load_dataset(payload)
+        _, df, schema = load_dataset(payload, apply_scope=False)
     else:
         primary_id = dataset_ids[0]
         schema, records = get_dataset_records(payload, primary_id)

@@ -1,13 +1,30 @@
+import csv
+from html import escape
+from io import StringIO
 
-def process_txt(txt_file) -> dict:
-    if isinstance(txt_file, str) and txt_file.startswith(('/', './')):
-        with open(txt_file, 'r', encoding='utf-8') as file:
-            txt_content = file.read()
-    else:
-        txt_content = str(txt_file)
 
-    paragraphs = txt_content.split('\n')
-    formatted_paragraphs = [f"<p>{p}</p>" for p in paragraphs if p.strip()]
-    txt_content = ''.join(formatted_paragraphs)
+def process_txt(txt_file: str) -> dict:
+    # Input is decoded artifact content, including lines that resemble paths.
+    return {"content": "".join(
+        f"<p>{escape(line, quote=False)}</p>"
+        for line in txt_file.splitlines() if line.strip()
+    )}
 
-    return {"content": txt_content}
+
+def process_csv(text: str) -> dict:
+    sample = text[:8192]
+    try:
+        dialect = csv.Sniffer().sniff(sample, delimiters=",;\t|")
+    except csv.Error:
+        dialect = csv.excel
+    rows = (row for row in csv.reader(StringIO(text, newline=""), dialect) if row)
+    header = next(rows, None)
+    if not header:
+        return {"content": ""}
+
+    def render(row, tag):
+        cells = "".join(f"<{tag}>{escape(value)}</{tag}>" for value in row)
+        return f"<tr>{cells}</tr>"
+
+    body = "".join(render(row, "td") for row in rows)
+    return {"content": f"<table><thead>{render(header, 'th')}</thead><tbody>{body}</tbody></table>"}

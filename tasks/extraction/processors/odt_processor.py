@@ -1,3 +1,5 @@
+from html import escape
+from odf import teletype
 from odf.namespaces import DCNS
 from odf.opendocument import load
 
@@ -42,7 +44,7 @@ def _paragraph_to_html(paragraph) -> str:
     style_name = paragraph.getAttribute('stylename') or ''
     # ODF style names encode spaces, for example Heading_20_2.
     tag = _HEADING_TAG_MAP.get(style_name.replace('_20_', ' '), 'p')
-    return f'<{tag}>{text_content}</{tag}>'
+    return f'<{tag}>{escape(text_content)}</{tag}>'
 
 
 def _list_to_html(node):
@@ -55,8 +57,24 @@ def _list_to_html(node):
             if hasattr(child, "data")
         ).strip()
         if text:
-            items.append(f"<li>{text}</li>")
+            items.append(f"<li>{escape(text)}</li>")
     return "<ul>" + "".join(items) + "</ul>" if items else ""
+
+
+def _table_to_html(node):
+    rows = []
+    for row in node.childNodes:
+        if getattr(row, "qname", ("", ""))[1] != "table-row":
+            continue
+        tag = "td" if rows else "th"
+        cells = "".join(
+            f"<{tag}>{escape(teletype.extractText(cell))}</{tag}>"
+            for cell in row.childNodes
+            if getattr(cell, "qname", ("", ""))[1] in ("table-cell", "covered-table-cell")
+        )
+        if cells:
+            rows.append(f"<tr>{cells}</tr>")
+    return "<table>" + "".join(rows) + "</table>" if rows else ""
 
 
 def _body_to_html(body):
@@ -68,6 +86,8 @@ def _body_to_html(body):
             part = _paragraph_to_html(node)
             if part:
                 html_parts.append(part)
+        elif tag_name == 'table':
+            html_parts.append(_table_to_html(node))
         elif tag_name == 'list':
             part = _list_to_html(node)
             if part:

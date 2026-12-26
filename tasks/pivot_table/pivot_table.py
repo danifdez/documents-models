@@ -30,24 +30,30 @@ def pivot_table(payload) -> dict:
             agg_map = {"mean": "mean", "sum": "sum", "count": "count", "min": "min", "max": "max", "median": "median"}
             fn = agg_map.get(agg_fn, "mean")
 
-            pivot = pd.pivot_table(sub, values=value_field, index=row_field,
-                                   columns=col_field, aggfunc=fn, fill_value=0)
+            metric = value_field
+            agg_fn = fn
         else:
             v_def = None
             sub = df[[row_field, col_field]].copy()
             sub["_count"] = 1
-            pivot = pd.pivot_table(sub, values="_count", index=row_field,
-                                   columns=col_field, aggfunc="sum", fill_value=0)
+            metric = "_count"
+            fn = "sum"
             agg_fn = "count"
 
+        # Recompute margins from the contributing records. Adding cell means
+        # would give a one-record group the same weight as a large group.
+        sub = sub.dropna(subset=[row_field, col_field])
+        pivot = sub.groupby([row_field, col_field])[metric].agg(fn).unstack()
+        if fn in ("sum", "count"):
+            pivot = pivot.fillna(0)
         raw_rows = pivot.index.tolist()
         raw_cols = pivot.columns.tolist()
         rows = dataset_labels(schema, row_field, raw_rows)
         cols = dataset_labels(schema, col_field, raw_cols)
         values = [[safe_float(pivot.iloc[i, j]) for j in range(len(cols))] for i in range(len(rows))]
-        row_totals = [safe_float(sum(r)) for r in values]
-        col_totals = [safe_float(sum(values[i][j] or 0 for i in range(len(rows)))) for j in range(len(cols))]
-        grand_total = safe_float(sum(rt or 0 for rt in row_totals))
+        row_totals = [safe_float(v) for v in sub.groupby(row_field)[metric].agg(fn).reindex(raw_rows)]
+        col_totals = [safe_float(v) for v in sub.groupby(col_field)[metric].agg(fn).reindex(raw_cols)]
+        grand_total = safe_float(sub[metric].agg(fn))
 
         chart_datasets = []
         colors = [f"hsla({int(i * 360 / max(len(cols), 1))}, 70%, 60%, 0.7)" for i in range(len(cols))]
