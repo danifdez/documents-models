@@ -4,7 +4,7 @@ Semantic search finds project passages related to the meaning of a natural-langu
 
 ## Scope
 
-Documents selects a bounded set of candidates from the current project before processing begins. The processing service ranks only those candidates and cannot widen the search to another project, the application database, or the web.
+Models embeds the query with multilingual E5 Base. Backend uses pgvector to rank passages from the requested project by cosine similarity. The same ranking implementation serves Ask and semantic indexed-file jobs. Indexed-file jobs use an assistant or agent scope and group passages by file. The folder text lookup remains a separate lexical search.
 
 ## Result
 
@@ -16,4 +16,4 @@ Each result includes:
 
 Results are ordered by descending similarity. Equal scores use a stable ordering, so the same query over the same candidates gives a consistent result order.
 
-The default limit is five results and the default minimum relevance score is 0.35. Malformed or oversized candidate data causes the action to fail rather than returning partial rankings.
+POST /model/semantic-search accepts limit (1–20, default 10) and an optional scoreThreshold (−1 to 1). Without a threshold the API applies no minimum. Empty text and duplicate passages are removed after ranking. Clients can apply additional selection criteria.

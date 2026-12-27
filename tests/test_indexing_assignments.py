@@ -112,7 +112,38 @@ class IndexingAssignmentTests(unittest.TestCase):
         ]})
 
 
+    def test_file_search_only_embeds_the_query_for_new_assignments(self):
+        with patch.object(indexed_file, "get_embedding_service") as get_embedding:
+            get_embedding.return_value.encode_query.return_value = np.array(QUERY_VECTOR)
+            result = indexed_file.search_indexed_files({"query": " search ", "limit": 4})
+        get_embedding.return_value.encode_query.assert_called_once_with("search")
+        self.assertEqual(result, {"queryEmbedding": QUERY_VECTOR})
+
+
 class AskAssignmentTests(unittest.TestCase):
+    def test_ask_consumes_frozen_passages_without_embedding_again(self):
+        hit = {"text": "Rain fell in May.", "score": 0.83, "metadata": {"source_id": "doc_1"}}
+        with (
+            patch.object(retriever, "get_embedding_service") as get_embedding,
+            patch.object(generator, "get_llm_service") as get_llm,
+        ):
+            llm = get_llm.return_value
+            llm.ask.return_value = "May"
+            for hits in ([hit, hit], []):
+                snapshot = {"candidateCount": 17, "hits": hits}
+                result = ask_question({
+                    "question": "When?", "context": "Station A",
+                    "_input_artifacts": {"retrieved_passages": json.dumps(snapshot).encode()},
+                })
+                prompt = llm.ask.call_args.args[0]
+                self.assertIn("Station A", prompt)
+                self.assertEqual(prompt.count(hit["text"]), int(bool(hits)))
+                evidence = json.loads(result.artifacts[0].body)
+                self.assertEqual(evidence["candidateCount"], 17)
+                self.assertEqual(len(evidence["retrieved"]), len(hits))
+                self.assertEqual(len(evidence["ranked"]), int(bool(hits)))
+            get_embedding.assert_not_called()
+
     def test_ask_uses_local_candidates_and_records_the_ranking_in_the_output_artifact(self):
         artifact = candidates_artifact(
             candidate("a", "Rain fell in May.", source_id="doc_1"),

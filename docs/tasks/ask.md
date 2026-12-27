@@ -4,7 +4,9 @@ Ask answers a natural-language question from content already indexed in the curr
 
 ## What happens
 
-Documents selects a bounded, project-scoped set of candidate passages. The processing service ranks those passages by meaning, removes duplicates, adds any relevant project relationships supplied by Documents, and generates one grounded answer.
+Models embeds the question once. Backend ranks up to 5,000 project passages with the same pgvector cosine search used by semantic search. It saves the selected passages in a retrieved_passages artifact before dispatching the answer step. Retries reuse that selection. Models removes duplicates, adds the supplied context and project relationships, and generates an answer.
+
+POST /model/ask accepts optional limit (1–100) and scoreThreshold (−1 to 1). Omitted values come from the ask task configuration and then the shared RAG configuration (defaults 5 and 0.35).
 
 The processing service cannot search another project, the application database, or the web.
 

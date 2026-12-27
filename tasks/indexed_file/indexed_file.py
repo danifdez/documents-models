@@ -3,6 +3,7 @@
 from common.execution_registry import execution_handler
 from common.vector_contract import (
     load_vector_candidates,
+    query_embedding_output,
     rank_vector_candidates,
     vector_points_for_chunks,
     vector_points_output,
@@ -62,6 +63,11 @@ def search_indexed_files(payload: dict) -> dict:
     query = payload.get("query")
     if not isinstance(query, str) or not query.strip():
         return {"results": []}
+    if "vector_candidates" not in (payload.get("_input_artifacts") or {}):
+        query_embedding = get_embedding_service().encode_query(query.strip())
+        return query_embedding_output(query_embedding.tolist())
+
+    # Only in-flight assignments created by the previous backend carry vectors.
     limit = max(1, min(int(payload.get("limit") or 10), 100))
     threshold = payload.get("score_threshold")
     if threshold is not None:

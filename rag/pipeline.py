@@ -19,10 +19,10 @@ class RAGPipeline:
         return ctx
 
 
-def create_ask_pipeline() -> RAGPipeline:
+def create_ask_pipeline(*, retrieved: bool = False) -> RAGPipeline:
     """Retrieve, rerank, build the supplied context, and generate."""
     return RAGPipeline([
-        Retriever(),
+        *([] if retrieved else [Retriever()]),
         Reranker(),
         ContextBuilder(),
         PromptBuilder(),

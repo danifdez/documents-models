@@ -249,7 +249,8 @@ def main() -> None:
                 )
                 if assignment:
                     runtime.submit(assignment)
-                    continue
+                # A successful long poll already waited for work. Back off only on errors.
+                continue
             except WorkerAuthenticationError as error:
                 client.reset_credential()
                 next_heartbeat = 0.0

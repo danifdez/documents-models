@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from common.vector_contract import (
+    EMBEDDING_DIMENSIONS,
     load_vector_candidates,
     rank_vector_candidates,
     vector_points_for_chunks,
@@ -15,7 +16,7 @@ from utils.task_dispatch import ensure_task_handler
 
 
 def embedding(first: float, second: float = 0.0):
-    return [first, second, *([0.0] * 382)]
+    return [first, second, *([0.0] * (EMBEDDING_DIMENSIONS - 2))]
 
 
 class _Embedding(list):
@@ -26,6 +27,36 @@ class _Embedding(list):
 
 
 class VectorContractTest(unittest.TestCase):
+    def test_workspace_search_returns_only_the_query_embedding(self):
+        from tasks.search.search import search_snippets
+
+        with patch("tasks.search.search.get_embedding_service") as service:
+            service.return_value.encode_query.return_value = _Embedding(embedding(1))
+            result = search_snippets({"query": "where", "limit": 10})
+            service.return_value.encode_query.assert_called_once_with("where")
+        self.assertEqual(result, {"queryEmbedding": embedding(1)})
+
+    def test_ask_embedding_preserves_selection_from_models_configuration(self):
+        from tasks.search.search import search_snippets
+
+        with (
+            patch("tasks.search.search.get_embedding_service") as service,
+            patch("tasks.search.search.get_task_config", return_value={"rag_default_limit": 8}),
+            patch("tasks.search.search.get_rag_config", return_value={"default_limit": 4, "score_threshold": 0.0}),
+        ):
+            service.return_value.encode_query.return_value = _Embedding(embedding(1))
+            result = search_snippets({"query": "where", "retrievalProfile": "ask"})
+        self.assertEqual(result, {"queryEmbedding": embedding(1), "limit": 8, "score_threshold": 0.0})
+
+    def test_rejects_unusable_query_vectors_before_acknowledgement(self):
+        from tasks.search.search import search_snippets
+
+        with patch("tasks.search.search.get_embedding_service") as service:
+            for vector in (embedding(0), embedding(float("nan")), [1]):
+                service.return_value.encode_query.return_value = _Embedding(vector)
+                with self.assertRaises(ValueError):
+                    search_snippets({"query": "where", "retrievalProfile": "ask"})
+
     def test_loads_candidates_from_assignment_artifact(self):
         candidates = [
             {"id": "one", "embedding": embedding(1.0), "payload": {"text": "A"}}

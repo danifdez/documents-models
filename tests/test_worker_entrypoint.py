@@ -75,13 +75,19 @@ class WorkerLoopTests(unittest.TestCase):
         runtime.seconds_until_maintenance.return_value = 2
         client = Mock()
         client.ensure_registered.side_effect = [None, WorkerAuthenticationError("expired"), None, None, None]
-        client.claim.side_effect = [ProtocolTransportError("offline"), assignment, None]
+        def stop_after_empty_poll(*_args):
+            if client.claim.call_count == 1:
+                raise ProtocolTransportError("offline")
+            if client.claim.call_count == 2:
+                return assignment
+            signal_handlers[signal.SIGTERM](signal.SIGTERM, None)
+            return None
+
+        client.claim.side_effect = stop_after_empty_poll
         metadata = {"codeFingerprint": "code", "runtimeFingerprint": "runtime"}
         outbox = Mock()
 
-        def retry_or_stop(_delay):
-            if client.claim.call_count == 3:
-                signal_handlers[signal.SIGTERM](signal.SIGTERM, None)
+        retry = Mock()
 
         with (
             patch.object(executions, "ExecutionProtocolClient", return_value=client),
@@ -94,7 +100,7 @@ class WorkerLoopTests(unittest.TestCase):
             patch.object(executions, "signal", SimpleNamespace(
                 SIGTERM=signal.SIGTERM, SIGINT=signal.SIGINT, signal=signal_handlers.__setitem__,
             )),
-            patch.object(executions, "time", SimpleNamespace(monotonic=lambda: 10, sleep=retry_or_stop)),
+            patch.object(executions, "time", SimpleNamespace(monotonic=lambda: 10, sleep=retry)),
             self.assertLogs(executions.logger, level="WARNING") as logs,
         ):
             executions.main()
@@ -103,6 +109,7 @@ class WorkerLoopTests(unittest.TestCase):
         make_runtime.assert_called_once_with(
             client, outbox, executions.MAXIMUM_CONCURRENCY, 30_000, handler_initializer=None,
         )
+        self.assertEqual(retry.call_args_list, [call(executions.PROTOCOL_RETRY_BACKOFF_SECONDS)] * 2)
         client.reset_credential.assert_called_once_with()
         client.heartbeat.assert_called_once_with(["sample"], executions.STEP_KINDS, executions.MAXIMUM_CONCURRENCY, metadata)
         self.assertEqual(client.claim.call_args_list, [call(["sample"], executions.STEP_KINDS, 30_000, 1_000)] * 3)
