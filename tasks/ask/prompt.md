@@ -1,6 +1,7 @@
-Answer the question using only the information in the context below.
+Answer the question using only explicit evidence from the context.
 Answer in the same language as the question.
-If the context does not contain the answer, say so briefly; do not invent information.
+If the evidence is insufficient, say so briefly and stop.
+Do not guess or add unsupported explanations.
 If entity relationships are provided, use them to understand connections between people, organizations, and places.
 Use a maximum of {max_tokens} tokens.
 
