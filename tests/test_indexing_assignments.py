@@ -11,6 +11,7 @@ import numpy as np
 
 from common.vector_contract import EMBEDDING_DIMENSIONS
 from rag import generator, retriever
+from rag.types import RAGContext
 from services import embedding_service
 from tasks.ask.ask import ask_question
 from tasks.indexed_file import indexed_file
@@ -128,6 +129,7 @@ class AskAssignmentTests(unittest.TestCase):
             patch.object(generator, "get_llm_service") as get_llm,
         ):
             llm = get_llm.return_value
+            llm.chat.return_value = "YES"
             llm.ask.return_value = "May"
             for hits in ([hit, hit], []):
                 snapshot = {"candidateCount": 17, "hits": hits}
@@ -157,6 +159,7 @@ class AskAssignmentTests(unittest.TestCase):
         ):
             get_embedding.return_value.encode_query.return_value = np.array(QUERY_VECTOR)
             llm = get_llm.return_value
+            llm.chat.return_value = "YES"
             llm.ask.return_value = "It rained in May."
             result = ask_question({
                 "question": "When did it rain?", "projectId": 3, "context": " Weather station A ",
@@ -188,12 +191,41 @@ class AskAssignmentTests(unittest.TestCase):
             "score": "1.0",
         }])
 
+    def test_insufficient_evidence_keeps_unrelated_context_out_of_the_reply(self):
+        with patch.object(generator, "get_llm_service") as get_llm:
+            llm = get_llm.return_value
+            llm.chat.return_value = "NO"
+            llm.ask.return_value = "The information is insufficient."
+            result = ask_question({
+                "question": "When did it rain?", "context": "Snow fell in May.",
+                "_input_artifacts": {"retrieved_passages": b'{"candidateCount": 0, "hits": []}'},
+            })
+
+        llm.chat.assert_called_once()
+        check = llm.chat.call_args.args[0][0]["content"]
+        self.assertIn("When did it rain?", check)
+        self.assertIn("Snow fell in May.", check)
+        llm.ask.assert_called_once()
+        reply = llm.ask.call_args.args[0]
+        self.assertIn("When did it rain?", reply)
+        self.assertNotIn("Snow fell in May.", reply)
+        self.assertEqual(result.value, {"response": "The information is insufficient."})
+
+    def test_invalid_evidence_decision_does_not_generate_an_answer(self):
+        with patch.object(generator, "get_llm_service") as get_llm:
+            llm = get_llm.return_value
+            llm.chat.return_value = ""
+            with self.assertRaisesRegex(ValueError, "Invalid evidence check"):
+                generator.Generator().run(RAGContext(query="When?"))
+            llm.ask.assert_not_called()
+
     def test_empty_generation_returns_the_standard_no_evidence_response(self):
         with (
             patch.object(retriever, "get_embedding_service") as get_embedding,
             patch.object(generator, "get_llm_service") as get_llm,
         ):
             get_embedding.return_value.encode_query.return_value = np.array(QUERY_VECTOR)
+            get_llm.return_value.chat.return_value = "NO"
             get_llm.return_value.ask.return_value = ""
             result = ask_question({"question": "Unknown?", "_input_artifacts": candidates_artifact()})
 
