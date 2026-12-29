@@ -27,6 +27,17 @@ class EmbeddingService:
             raise ValueError(f"Embedding model dimension must match the vector schema ({EMBEDDING_DIMENSIONS})")
         self._inference_lock = Lock()
 
+    def warm_up_batch(self) -> None:
+        """Initialize padded GPU batches during explicit preload, outside user traces."""
+        if self.device != "cuda":
+            return
+        with self._inference_lock:
+            self.model.encode(
+                ["query: opening hours", "query: What time does the library open on Saturday?"],
+                normalize_embeddings=True,
+                show_progress_bar=False,
+            )
+
     def _encode(self, texts: List[str], normalize_embeddings: bool):
         with self._inference_lock, telemetry.inference_span(
             {"model": self.model_name}, "embeddings", provider="sentence-transformers", local=True,
@@ -48,10 +59,12 @@ class EmbeddingService:
         prefixed = f"passage: {text}"
         return self._encode([prefixed], normalize_embeddings)[0]
 
+    def encode_queries(self, texts: List[str], normalize_embeddings: bool = True):
+        """Encode independent E5 queries in input order with a single model call."""
+        return self._encode([f"query: {text}" for text in texts], normalize_embeddings)
+
     def encode_query(self, text: str, normalize_embeddings: bool = True):
-        """Encode a search query (E5 asymmetric prefix)."""
-        prefixed = f"query: {text}"
-        return self._encode([prefixed], normalize_embeddings)[0]
+        return self.encode_queries([text], normalize_embeddings)[0]
 
 
 # Singleton instance

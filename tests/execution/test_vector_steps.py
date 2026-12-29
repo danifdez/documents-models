@@ -36,6 +36,30 @@ class VectorContractTest(unittest.TestCase):
             service.return_value.encode_query.assert_called_once_with("where")
         self.assertEqual(result, {"queryEmbedding": embedding(1)})
 
+    def test_batched_search_returns_one_validated_vector_per_query(self):
+        from tasks.search.search import search_snippets
+
+        texts = ["first", "second"]
+        rows = [_Embedding(embedding(1)), _Embedding(embedding(0, 1))]
+        with patch("tasks.search.search.get_embedding_service") as service:
+            encode = service.return_value.encode_queries
+            encode.return_value = rows
+            self.assertEqual(search_snippets({"query": texts}), {"queryEmbeddings": rows})
+            encode.assert_called_once_with(texts)
+            for invalid in [rows[:1], [rows[0], _Embedding(embedding(0))]]:
+                encode.return_value = invalid
+                with self.assertRaises(ValueError):
+                    search_snippets({"query": texts})
+
+    def test_invalid_query_batches_do_not_run_the_model(self):
+        from tasks.search.search import search_snippets
+
+        with patch("tasks.search.search.get_embedding_service") as service:
+            for queries in ([], [" "], ["a", 1], ["q"] * 21):
+                with self.assertRaises(ValueError):
+                    search_snippets({"query": queries})
+            service.assert_not_called()
+
     def test_ask_embedding_preserves_selection_from_models_configuration(self):
         from tasks.search.search import search_snippets
 

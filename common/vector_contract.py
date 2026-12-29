@@ -27,12 +27,16 @@ def vector_points_output(
     )
 
 
-def query_embedding_output(values: List[float]) -> Dict[str, List[float]]:
+def validate_query_embedding(values: List[float]) -> List[float]:
     """Fail the embedding step before passing an unusable query to Backend."""
     embedding = _validate_embedding(values)
     if not any(embedding):
         raise ValueError("query embedding cannot be zero")
-    return {"queryEmbedding": embedding}
+    return embedding
+
+
+def query_embedding_output(values: List[float]) -> Dict[str, List[float]]:
+    return {"queryEmbedding": validate_query_embedding(values)}
 
 
 def load_vector_candidates(payload: Dict[str, Any]) -> List[Dict[str, Any]]:

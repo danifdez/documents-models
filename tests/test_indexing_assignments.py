@@ -234,6 +234,23 @@ class AskAssignmentTests(unittest.TestCase):
 
 
 class EmbeddingServiceTests(unittest.TestCase):
+    def test_batch_warmup_only_encodes_on_cuda(self):
+        with (
+            patch.object(embedding_service, "get_task_config", return_value={"model": "example/e5"}),
+            patch.object(embedding_service, "get_device", return_value="cpu"),
+            patch.object(embedding_service, "SentenceTransformer") as loader,
+        ):
+            model = loader.return_value
+            model.get_embedding_dimension.return_value = EMBEDDING_DIMENSIONS
+            service = embedding_service.EmbeddingService()
+            service.warm_up_batch()
+            model.encode.assert_not_called()
+            service.device = "cuda"
+            service.warm_up_batch()
+            model.encode.assert_called_once()
+            texts = model.encode.call_args.args[0]
+            self.assertGreater(len({len(text) for text in texts}), 1)
+
     def test_query_and_passage_embedders_use_different_prefixes_and_one_model(self):
         with (
             patch.object(embedding_service, "_embedding_service", None),
@@ -256,6 +273,13 @@ class EmbeddingServiceTests(unittest.TestCase):
                 with self.subTest(method=method.__name__):
                     self.assertEqual(method(argument, normalize_embeddings=False).tolist(), expected)
                     model.encode.assert_called_with(inputs, normalize_embeddings=False)
+
+            model.encode.reset_mock()
+            model.encode.return_value = np.array([QUERY_VECTOR, QUERY_VECTOR])
+            service.encode_queries(["first", "second"])
+            model.encode.assert_called_once_with(
+                ["query: first", "query: second"], normalize_embeddings=True,
+            )
 
 
 class ChunkToolTests(unittest.TestCase):
