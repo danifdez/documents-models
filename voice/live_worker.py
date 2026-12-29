@@ -8,6 +8,7 @@ import json
 import logging
 import math
 import os
+import time
 
 from common.canonical_json import canonical_bytes, canonical_sha256
 from lib.llm.config import get_config, get_task_config
@@ -16,6 +17,10 @@ from voice.evidence import load_runtime, recognize, sha256, MAX_AUDIO_BYTES, MAX
 logger = logging.getLogger(__name__)
 _loaded = None
 _busy = False
+
+# Estimate audio duration from the encoded stream at 64 kbit/s.
+_BYTES_PER_SECOND = 8_000
+_FIRST_WINDOW_SECONDS = 1.5
 
 
 def _live_config():
@@ -29,10 +34,31 @@ def _live_config():
     return base
 
 
+def _warm_up(model, vad_filter):
+    import numpy as np
+
+    start = time.perf_counter()
+    silence = np.zeros(16_000, dtype=np.float32)
+    if vad_filter:
+        from faster_whisper.vad import get_speech_timestamps
+        get_speech_timestamps(silence)
+
+    # Bypass VAD so silence reaches Whisper, then consume its lazy result.
+    segments, _ = model.transcribe(
+        silence, beam_size=1, vad_filter=False, condition_on_previous_text=False,
+    )
+    for _ in segments:
+        pass
+    logger.info("Voice warmup finished in %.1f ms", (time.perf_counter() - start) * 1000)
+
+
 def get_runtime():
     global _loaded
     if _loaded is None:
-        _loaded = load_runtime(_live_config())
+        cfg = _live_config()
+        runtime = load_runtime(cfg)
+        _warm_up(runtime.model, cfg['vad_filter'])
+        _loaded = runtime
     _loaded.assert_unchanged()
     return _loaded
 
@@ -105,6 +131,7 @@ class _VoiceConnection:
     def __init__(self, ws, threshold):
         self.ws = ws
         self.threshold = threshold
+        self.next_threshold = min(threshold, int(_FIRST_WINDOW_SECONDS * _BYTES_PER_SECOND))
         self.session = Session()
         self.receiving = None
         self.pending = None
@@ -131,8 +158,9 @@ class _VoiceConnection:
         session.buffer.extend(message)
         session.chunks += 1
         session.bytes_since_last_run += len(message)
-        if session.bytes_since_last_run >= self.threshold:
+        if session.bytes_since_last_run >= self.next_threshold:
             self.enqueue(False)
+            self.next_threshold = self.threshold
 
     async def accept_control(self, message):
         value = json.loads(message)
@@ -218,7 +246,7 @@ async def handle_connection(ws):
         await ws.close(code=1013, reason="Voice worker is busy")
         return
     cfg = _live_config()
-    threshold = max(1, int(cfg["window_seconds"] * 16000 * 2 // 4))
+    threshold = max(1, int(cfg["window_seconds"] * _BYTES_PER_SECOND))
     connection = _VoiceConnection(ws, threshold)
     _busy = True
     try:

@@ -3,10 +3,11 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import websockets
 from voice import live_worker as live
@@ -15,6 +16,34 @@ from tests.voice_fixtures import make_runtime,wav_bytes
 
 
 class RuntimeTests(unittest.TestCase):
+    def test_warmup_consumes_whisper_once_before_publishing_runtime(self):
+        runtime = Mock(spec=evidence.LoadedRuntime, model=Mock())
+        vad, numpy = Mock(), Mock()
+        consumed = []
+
+        def segments():
+            self.assertIsNone(live._loaded)
+            consumed.append(True)
+            yield None
+
+        runtime.model.transcribe.return_value = (segments(), None)
+        with (
+            patch.object(live, '_loaded', None),
+            patch.object(live, '_live_config', return_value={'vad_filter': True}),
+            patch.object(live, 'load_runtime', return_value=runtime),
+            patch.dict(sys.modules, {'faster_whisper.vad': vad, 'numpy': numpy}),
+        ):
+            self.assertIs(live.get_runtime(), runtime)
+            self.assertIs(live.get_runtime(), runtime)
+
+        self.assertEqual(consumed, [True])
+        numpy.zeros.assert_called_once_with(16_000, dtype=numpy.float32)
+        silence = numpy.zeros.return_value
+        vad.get_speech_timestamps.assert_called_once_with(silence)
+        runtime.model.transcribe.assert_called_once_with(
+            silence, beam_size=1, vad_filter=False, condition_on_previous_text=False,
+        )
+
     def test_model_files_are_bound_to_loaded_instance_and_restart_changes_identity(self):
         with tempfile.TemporaryDirectory() as directory:
             first=make_runtime(directory)
@@ -105,6 +134,25 @@ class StreamTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([v['input']['sha256'] for v in starts],[evidence.sha256(wav_bytes())]*2)
         self.assertEqual(len(self.runtime.model.calls),2)
         self.assertEqual([v['isFinal'] for v in values if v['type']=='partial'],[False,True])
+
+    async def test_short_first_window_then_regular_windows_and_full_final_audio(self):
+        with patch.object(live, 'recognize', return_value=('Text', {})):
+            async with await self.connect() as ws:
+                # Each chunk represents half a second at 64 kbit/s.
+                for _ in range(24):
+                    await ws.send(bytes(4_000))
+                await ws.send(json.dumps({'type': 'stop'}))
+                messages = [json.loads(message) async for message in ws]
+        starts = [
+            item['value'] for item in messages
+            if item.get('kind') == 'stream_inference' and item['value']['phase'] == 'started'
+        ]
+        self.assertEqual(
+            [(call['input']['chunks'], call['final']) for call in starts],
+            [(3, False), (13, False), (23, False), (24, True)],
+        )
+        self.assertEqual(starts[-1]['input']['sha256'], evidence.sha256(bytes(96_000)))
+
     async def test_cancel_with_open_socket_discards_late_evidence_and_output(self):
         self.config['window_seconds']=.001;self.runtime.model.release=threading.Event()
         async with await self.connect() as ws:
