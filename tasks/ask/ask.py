@@ -36,7 +36,8 @@ def ask_question(payload) -> HandlerOutput:
         snapshot = json.loads(selected)
         candidate_count = snapshot["candidateCount"]
         ctx.chunks = [
-            RetrievedChunk(text=hit["text"], score=hit["score"], metadata=hit["metadata"])
+            RetrievedChunk(text=hit["text"], score=hit["score"], metadata=hit["metadata"],
+                           context=hit.get("context"))
             for hit in snapshot["hits"]
         ]
     pipeline = create_ask_pipeline(retrieved=selected is not None)

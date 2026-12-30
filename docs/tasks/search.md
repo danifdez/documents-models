@@ -23,14 +23,55 @@ When the worker explicitly preloads `search` on CUDA, it also encodes a
 small batch with unequal text lengths. This initializes padding and batched
 inference before the first measured request, without publishing any results.
 
-## Result
+## Search options
 
-Each result includes:
+Both `POST /model/semantic-search` and `POST /model/ask` accept an optional
+`searchOptions` object. The project is still selected by `projectId`.
+For example, to find the five best matches for a question, send
 
-- the matching text passage;
-- a relevance score;
-- source information and its position within the indexed content.
+```json
+{
+  "query": "When does the lease expire?",
+  "projectId": 7,
+  "limit": 5,
+  "searchOptions": {
+    "priority": "quality",
+    "relevance": "medium",
+    "diversity": "low",
+    "context": "standard"
+  }
+}
+```
 
-Results are ordered by descending similarity. Equal scores use a stable ordering, so the same query over the same candidates gives a consistent result order.
+| Option | Choices | Behavior |
+| --- | --- | --- |
+| `priority` | `speed` (default), `quality` | Speed uses cosine order. Quality reranks at least ten candidates when available. |
+| `relevance` | `low`, `medium`, `high` | Initial cosine floors of −1, 0.80 and 0.86 respectively. Omit to keep the endpoint default. An explicit `scoreThreshold` takes precedence. |
+| `diversity` | `low` (default), `medium`, `high` | Low preserves ranking. The other levels use maximal marginal relevance with weights 0.85 and 0.70, respectively. |
+| `context` | `minimal` (default), `standard`, `extended` | Include zero, one or two available adjacent chunks on either side from the same project and source. |
 
-POST /model/semantic-search accepts limit (1–20, default 10) and an optional scoreThreshold (−1 to 1). Without a threshold the API applies no minimum. Empty text and duplicate passages are removed after ranking. Clients can apply additional selection criteria.
+Semantic search accepts `limit` from 1 to 20 (default 10) and an optional
+`scoreThreshold` from −1 to 1. Its default has no similarity cutoff.
+Empty and duplicate text is removed before the final limit. The configured
+similarity floors are tuning choices, not calibrated evidence probabilities.
+
+Each hit retains the original `text`, cosine `score` and source metadata.
+Quality adds `rankingScore`. The ranker receives the document name
+(`sourceName`) and passage text on separate lines, or just the passage text
+if the name is missing or blank. The title is used only for ranking.
+Preserve the returned order in clients. Expanded
+hits have `context.before` and `context.after` arrays in reading order.
+Neighbors are separate from the ranked hits and do not consume result slots.
+
+## Execution
+
+Backend resolves the policy, scopes the query and runs selection. Quality
+adds one dependent `search-rank` step. Its input is a frozen
+`search_candidates` artifact. Models returns scores in candidate order.
+Backend checks the count and range before matching them to the frozen hits.
+A retry never needs a second vector search for that step.
+
+Deploy a worker advertising `search-rank` before using quality. Configure
+the model and revision through the task catalog. Include both `search` and
+`search-rank` in `MODELS_PRELOAD_TASKS` to warm both models for measurements.
+With limited GPU memory, inactive weights may temporarily move to host RAM.

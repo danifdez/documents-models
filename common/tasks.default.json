@@ -162,6 +162,15 @@
     "type": "utility",
     "capabilities": []
   },
+  "search-rank": {
+    "enabled": true,
+    "type": "rag",
+    "capabilities": ["embeddings"],
+    "model": "BAAI/bge-reranker-v2-m3",
+    "revision": "953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e",
+    "batch_size": 20,
+    "max_length": 512
+  },
   "search": {
     "enabled": true,
     "type": "rag",

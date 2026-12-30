@@ -23,7 +23,7 @@ def create_ask_pipeline(*, retrieved: bool = False) -> RAGPipeline:
     """Retrieve, rerank, build the supplied context, and generate."""
     return RAGPipeline([
         *([] if retrieved else [Retriever()]),
-        Reranker(),
+        Reranker(preserve_order=retrieved),
         ContextBuilder(),
         PromptBuilder(),
         Generator(),

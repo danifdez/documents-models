@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from sentence_transformers import SentenceTransformer
 from threading import Lock
 from typing import List
@@ -65,6 +66,30 @@ class EmbeddingService:
 
     def encode_query(self, text: str, normalize_embeddings: bool = True):
         return self.encode_queries([text], normalize_embeddings)[0]
+
+    @contextmanager
+    def share_device(self, model):
+        """Park inactive weights in host RAM only when both models cannot fit."""
+        import torch
+
+        if self.device != "cuda" or model.device.type == "cuda":
+            yield
+            return
+        with self._inference_lock:
+            free, _ = torch.cuda.mem_get_info()
+            # Leave room for attention buffers when scoring a padded batch.
+            swap = free < model.get_memory_footprint() + 512 * 1024**2
+            if swap:
+                self.model.cpu()
+                torch.cuda.empty_cache()
+            try:
+                model.to(self.device)
+                yield
+            finally:
+                if swap:
+                    model.cpu()
+                    torch.cuda.empty_cache()
+                    self.model.to(self.device)
 
 
 # Singleton instance

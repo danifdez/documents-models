@@ -9,7 +9,14 @@ class ContextBuilder:
 
     def run(self, ctx: RAGContext) -> RAGContext:
         source = ctx.ranked_chunks if ctx.ranked_chunks else ctx.chunks
-        parts = [c.text for c in source if c.text]
+        parts = []
+        seen = set()
+        for chunk in source:
+            context = chunk.context or {}
+            for text in [*context.get("before", []), chunk.text, *context.get("after", [])]:
+                if text and text not in seen:
+                    parts.append(text)
+                    seen.add(text)
         if ctx.provided_context.strip():
             parts.append(ctx.provided_context.strip())
 

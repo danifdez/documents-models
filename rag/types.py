@@ -8,6 +8,7 @@ class RetrievedChunk:
     text: str
     score: float
     metadata: dict = field(default_factory=dict)
+    context: Optional[dict] = None
 
 
 @dataclass
