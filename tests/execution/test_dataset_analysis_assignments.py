@@ -122,13 +122,33 @@ class DatasetAnalysisAssignmentTest(unittest.TestCase):
         self.assertEqual(series["chartData"]["values"], [0, None, 8])
         self.assertEqual(series["stats"], {"dataPoints": 2, "trend": 4})
 
+    def test_query_rejects_filter_on_missing_field(self):
+        result = execute_assignment(
+            self.assignment("query", {
+                "datasetId": 1,
+                "params": {"filters": [{"field": "status", "value": "pending"}]},
+            }),
+            self.artifact([{
+                "datasetId": 1,
+                "schema": [{"key": "amount", "name": "Amount", "type": "number"}],
+                "records": [{"id": 1, "data": {"amount": 125}}],
+            }]),
+        )
+
+        self.assertEqual(result["status"], "failed", result)
+        self.assertEqual(result["error"]["code"], "STEP_EXECUTION_FAILED")
+
     def test_query_joins_multiple_datasets_from_one_artifact(self):
         result = execute_assignment(
             self.assignment(
                 "query",
                 {
                     "datasetIds": [1, 2],
-                    "params": {"joinField": "code", "select": ["value_r"]},
+                    "params": {
+                        "joinField": "code",
+                        "select": ["value_r"],
+                        "filters": [{"field": "value_r", "operator": "gt", "value": 5}],
+                    },
                 },
             ),
             self.artifact(
@@ -151,7 +171,8 @@ class DatasetAnalysisAssignmentTest(unittest.TestCase):
                             {"key": "code", "name": "Code", "type": "text"}
                         ],
                         "records": [
-                            {"id": 2, "data": {"code": "A", "value": 9}}
+                            {"id": 2, "data": {"code": "A", "value": 9}},
+                            {"id": 3, "data": {"code": "A", "value": 4}},
                         ],
                     },
                 ]

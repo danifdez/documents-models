@@ -48,13 +48,13 @@ def safe_float(val):
 
 
 def apply_filters(df, filters):
-    """Apply a list of filter conditions to a DataFrame."""
+    """Apply filter conditions, rejecting fields absent from the DataFrame."""
+    if any(f.get("field") not in df.columns for f in filters):
+        raise ValueError("A filtered field is no longer available")
     for f in filters:
         field = f.get("field")
         op = f.get("operator", "eq")
         value = f.get("value")
-        if field not in df.columns:
-            continue
         col = df[field]
         if op == "eq":
             df = df[col.astype(str) == str(value)]
@@ -87,8 +87,6 @@ def load_dataset(payload, *, apply_scope=True):
     if apply_scope:
         params = payload.get("params") or {}
         filters = params.get("filters") or []
-        if any(f.get("field") not in df.columns for f in filters):
-            raise ValueError("A filtered field is no longer available")
         df = apply_filters(df, filters)
         search = params.get("search")
         fields = [f["key"] for f in schema if f.get("type") in ("text", "select") and f["key"] in df]
