@@ -97,6 +97,49 @@ class RelationshipExtractionStepTest(unittest.TestCase):
         )
 
     @patch(
+        "tasks.relationship_extraction.relationship_extraction.get_task_config"
+    )
+    @patch(
+        "tasks.relationship_extraction.relationship_extraction._get_relationship_pipeline"
+    )
+    def test_map_scores_entries_with_the_same_predicate_independently(
+        self, get_pipeline, get_config
+    ):
+        scores = {
+            "Acme backs Globex.": 0.96,
+            "Acme endorses Globex.": 0.20,
+            "Acme supports Globex.": 0.88,
+        }
+        for labels in (("backs", "endorses"), ("endorses", "backs")):
+            with self.subTest(labels=labels):
+                get_config.return_value = {
+                    "relations": [
+                        {"predicate": "supports", "label": label} for label in labels
+                    ],
+                    "additional_hypotheses": {
+                        "supports": ["{subject} supports {object}."],
+                    },
+                    "score_threshold": 0.8,
+                }
+                classifier = _classifier(scores)
+                get_pipeline.return_value = classifier
+
+                result = relationship_extraction_map(
+                    {
+                        "content": "Acme backs Globex.",
+                        "entities": [{"name": "Acme"}, {"name": "Globex"}],
+                    }
+                )
+
+                self.assertEqual(len(result["relationships"]), 1)
+                relationship, = result["relationships"]
+                self.assertEqual(relationship["predicate"], "supports")
+                self.assertAlmostEqual(relationship["confidence"], 0.92)
+                self.assertCountEqual(
+                    classifier.call_args_list[0].kwargs["candidate_labels"], scores
+                )
+
+    @patch(
         "tasks.relationship_extraction.relationship_extraction._get_relationship_pipeline"
     )
     def test_map_accepts_documents_organization_type(self, get_pipeline):

@@ -209,13 +209,13 @@ def _classify_direction(
     if not candidates:
         return []
     names = {"subject": subject["name"], "object": obj["name"]}
-    hypotheses = {}
+    entry_hypotheses = []
     for definition in candidates:
         original = f"{subject['name']} {definition['label']} {obj['name']}."
         variants = [template.format(**names) for template in definition["templates"]]
-        hypotheses[definition["predicate"]] = list(dict.fromkeys([original, *variants]))
+        entry_hypotheses.append((definition, list(dict.fromkeys([original, *variants]))))
     # The pipeline ranks full sentences, so match its scores by text, not position.
-    labels = list(dict.fromkeys(text for group in hypotheses.values() for text in group))
+    labels = list(dict.fromkeys(text for _, group in entry_hypotheses for text in group))
     with telemetry.inference_span(
         {"model": config.get("model") or _DEFAULT_MODEL},
         "zero-shot-classification",
@@ -234,13 +234,12 @@ def _classify_direction(
     scores = dict(zip(result["labels"], result["scores"], strict=True))
     threshold = float(config.get("score_threshold", 0.8))
     relationships = []
-    for definition in candidates:
-        predicate = definition["predicate"]
-        confidence = fmean(scores[text] for text in hypotheses[predicate])
+    for definition, group in entry_hypotheses:
+        confidence = fmean(scores[text] for text in group)
         if confidence >= threshold:
             relationships.append({
                 **names,
-                "predicate": predicate,
+                "predicate": definition["predicate"],
                 "confidence": confidence,
                 "context": context,
                 "symmetric": definition["symmetric"],
