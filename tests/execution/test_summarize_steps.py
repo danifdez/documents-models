@@ -19,7 +19,7 @@ class SummarizeStepTest(unittest.TestCase):
         reduce_config = get_task_config("summarize-reduce")
         compose_config = get_task_config("summarize-compose")
 
-        self.assertEqual(map_config["model"], "Qwen3.8-27B-Q4_K_M.gguf")
+        self.assertEqual(map_config["model"], "Qwen3-8B-Q5_K_M.gguf")
         self.assertEqual(map_config["output_word_limit_floor"], 80)
         self.assertEqual(map_config["output_word_limit_ceiling"], 220)
         self.assertEqual(map_config["output_words_per_information_unit"], 3)
@@ -28,7 +28,7 @@ class SummarizeStepTest(unittest.TestCase):
         self.assertEqual(reduce_config["type"], "utility")
         self.assertEqual(reduce_config["capabilities"], [])
         self.assertEqual(compose_config["type"], "llm")
-        self.assertEqual(compose_config["model"], "Qwen3.8-27B-Q4_K_M.gguf")
+        self.assertEqual(compose_config["model"], "Qwen3-8B-Q5_K_M.gguf")
         self.assertEqual(compose_config["capabilities"], ["llm"])
         self.assertEqual(compose_config["input_max_sections"], 16)
         self.assertEqual(compose_config["output_word_limit_ceiling"], 400)

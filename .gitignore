@@ -5,6 +5,7 @@ models/
 .worker_id
 .worker_credential
 .pending_step_result.json
+/.engine/
 .llama.cpp/
 .llama-server-build/
 bin/
